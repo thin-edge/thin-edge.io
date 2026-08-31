@@ -922,6 +922,7 @@ dependencies = [
  "csv",
  "download",
  "maplit",
+ "mockito",
  "mqtt_channel",
  "rcgen",
  "reqwest",
@@ -941,6 +942,7 @@ dependencies = [
  "tracing",
  "url",
  "x509-parser 0.18.1",
+ "zeroize",
 ]
 
 [[package]]
