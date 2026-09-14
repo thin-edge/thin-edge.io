@@ -25,7 +25,7 @@ which rule how to consume, transform and produce MQTT messages.
   - The focus is on message transformation, format conversion, content extraction and completion as well as filtering and redacting.
 - A *connector* is used by the mapper to consume messages from a source and produce messages to a sink.
   - Messages can be consumed from MQTT, files and background processes.
-  - Transformed messages can be published over MQTT or appended to files.
+  - Transformed messages can be published over MQTT or written to files.
 - A *flow* applies a chain of transformation *steps* to input messages producing fully processed output messages.
   - The *flows* put things in motion, actually interacting with the system, consuming and producing messages.
   - Messages received on a flow are passed to the first step; and the transformed messages, if any,
@@ -300,6 +300,8 @@ Parameter values can be used to parameterize the following parts of a flow:
   - `output.mqtt.topic` 
   - `output.file.path` 
 
+The `format` of a file output cannot be set by a parameter: it only takes a literal value.
+
 :::note
 Substitution rules differ slightly when applied to `config` objects compared to topics, commands, paths and intervals.
 
@@ -455,7 +457,7 @@ path = "/var/log/some-app.log"
 
 ### Output connectors
 
-Transformed messages and errors can be published over MQTT or appended to files.
+Transformed messages and errors can be published over MQTT or written to files.
 
 The default is to publish the transformed messages over MQTT on the topics specified by each message.
 And to direct all the errors to a specific topic, the `te/error` topic.
@@ -479,6 +481,42 @@ accept_topics = "c8y/#"
 [errors.file]
 path = "/var/run/tedge/flows.log"
 ```
+
+The `format` of a file output sets how messages are written to the file:
+
+- `lines` (the default): each message is appended to the file as a line of text, using the format `[topic] payload`.
+- `bytes`: the message payload bytes are written as-is, without the topic or a trailing newline.
+  This is useful to produce binary files, such as images or parquet files, from the output of a flow.
+
+With the `bytes` format, each message replaces the content of the file,
+so only the last message of a batch of transformed messages is written.
+The mapper logs a warning when a batch holds more than one message.
+The file is written atomically,
+so other processes never read a partially written file.
+
+```toml
+[output.file]
+path = "/var/tedge/measurements.parquet"
+format = "bytes"
+```
+
+As the file is replaced by writing a temporary file in the same directory and renaming it:
+
+- the directory containing the file must already exist,
+  and the mapper user (e.g. `tedge`) requires read, write and execute permission on that directory,
+  and not only write permission on the file itself
+- the file is re-created on each write,
+  so any custom ownership or permissions applied to an existing file are not preserved
+- processes which keep the file open (e.g. `tail -f`) continue to read the previous version of the file
+- the path must not be a symbolic link, as symbolic links are not supported by the `bytes` format
+
+The `bytes` format is intended for outputs which are written occasionally, such as periodic exports.
+It is not suited to high-rate message outputs, as each write creates a temporary file and renames it.
+
+The `bytes` format can only be used for `[output.file]`.
+Errors are always appended to an `[errors.file]` using the `lines` format:
+a flow which sets `format = "bytes"` for `[errors.file]` is rejected,
+as each error would overwrite the previous one.
 
 #### Loop detection
 

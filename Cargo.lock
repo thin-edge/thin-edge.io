@@ -5937,6 +5937,7 @@ name = "tedge_flows"
 version = "2.1.0"
 dependencies = [
  "anyhow",
+ "assert_matches",
  "async-trait",
  "camino",
  "futures",
