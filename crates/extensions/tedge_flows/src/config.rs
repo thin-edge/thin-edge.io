@@ -129,7 +129,10 @@ pub enum OutputConfig {
 
     #[serde(rename = "file")]
     File {
-        path: Utf8PathBuf,
+        /// Write all the messages to this file
+        path: Option<Utf8PathBuf>,
+        /// Write each message to the file of this directory named by the message
+        dir: Option<Utf8PathBuf>,
         #[serde(default)]
         format: FileOutputFormat,
     },
@@ -177,6 +180,14 @@ pub enum ConfigError {
 
     #[error("Flow '{name}' cannot use the 'bytes' format for its errors file: each error would overwrite the previous one")]
     BytesErrorsFile { name: String },
+
+    #[error(
+        "Flow '{name}' cannot write its errors to a directory: error messages have no file name"
+    )]
+    DirectoryErrorsOutput { name: String },
+
+    #[error("Not a valid file output: {0}")]
+    IncorrectFileOutput(String),
 }
 
 /// ```
@@ -338,8 +349,8 @@ impl FlowConfig {
     ) -> Result<Flow, ConfigError> {
         let source_dir = source.parent().unwrap_or(flows_dir);
         let input = self.input.into_flow_inputs(source_dir)?;
-        let output = self.output.try_into()?;
-        let errors = self.errors.try_into()?;
+        let output = into_flow_output(self.output, "output")?;
+        let errors = into_flow_output(self.errors, "errors")?;
         let mut steps = vec![];
         for (i, step) in self.steps.into_iter().enumerate() {
             let step = step
@@ -367,6 +378,10 @@ impl FlowConfig {
         } = errors
         {
             return Err(ConfigError::BytesErrorsFile { name });
+        }
+
+        if let FlowOutput::Directory { .. } = errors {
+            return Err(ConfigError::DirectoryErrorsOutput { name });
         }
 
         detect_loop(&name, &input, &output, self.expect_loop)?;
@@ -633,8 +648,9 @@ impl OutputConfig {
             OutputConfig::Mqtt { topic } => Ok(OutputConfig::Mqtt {
                 topic: topic.map(|t| params.substitute_inner_paths(&t)),
             }),
-            OutputConfig::File { path, format } => Ok(OutputConfig::File {
-                path: params.substitute_inner_paths(path.as_str()).into(),
+            OutputConfig::File { path, dir, format } => Ok(OutputConfig::File {
+                path: path.map(|path| params.substitute_inner_paths(path.as_str()).into()),
+                dir: dir.map(|dir| params.substitute_inner_paths(dir.as_str()).into()),
                 format,
             }),
         }
@@ -649,7 +665,21 @@ impl TryFrom<OutputConfig> for FlowOutput {
             OutputConfig::Mqtt { topic } => FlowOutput::Mqtt {
                 topic: topic.map(into_topic).transpose()?,
             },
-            OutputConfig::File { path, format } => FlowOutput::File { path, format },
+            OutputConfig::File {
+                path: Some(path),
+                dir: None,
+                format,
+            } => FlowOutput::File { path, format },
+            OutputConfig::File {
+                path: None,
+                dir: Some(dir),
+                format,
+            } => FlowOutput::Directory { dir, format },
+            OutputConfig::File { .. } => {
+                return Err(ConfigError::IncorrectFileOutput(
+                    "exactly one of `path` or `dir` must be set".to_string(),
+                ))
+            }
         })
     }
 }
@@ -718,6 +748,16 @@ fn default_errors() -> OutputConfig {
 /// Checks whether `input` and `output` form an infinite loop,
 /// where the output of published to the same input source.
 /// When `expect_loop` is true, the check is skipped.
+/// Converts an output configuration, naming the section in file output errors
+fn into_flow_output(config: OutputConfig, section: &str) -> Result<FlowOutput, ConfigError> {
+    FlowOutput::try_from(config).map_err(|err| match err {
+        ConfigError::IncorrectFileOutput(reason) => {
+            ConfigError::IncorrectFileOutput(format!("[{section}.file]: {reason}"))
+        }
+        err => err,
+    })
+}
+
 fn detect_loop(
     name: &str,
     inputs: &[FlowInput],
@@ -1018,7 +1058,8 @@ topic = "te/device/main///e/"
         assert_eq!(
             flow.output,
             OutputConfig::File {
-                path: "/tmp/events.log".into(),
+                path: Some("/tmp/events.log".into()),
+                dir: None,
                 format: FileOutputFormat::Lines,
             }
         );
@@ -1037,9 +1078,62 @@ topic = "te/device/main///e/"
         assert_eq!(
             flow.output,
             OutputConfig::File {
-                path: "/tmp/export.parquet".into(),
+                path: Some("/tmp/export.parquet".into()),
+                dir: None,
                 format: FileOutputFormat::Bytes,
             }
+        );
+    }
+
+    #[test]
+    fn file_output_can_write_to_a_directory() {
+        let flow: FlowConfig = toml::from_str(
+            r#"
+            [output.file]
+            dir = "/var/tedge/export"
+            format = "bytes"
+            "#,
+        )
+        .unwrap();
+        assert_matches!(
+            FlowOutput::try_from(flow.output),
+            Ok(FlowOutput::Directory {
+                dir,
+                format: FileOutputFormat::Bytes,
+            }) if dir.as_str() == "/var/tedge/export"
+        );
+    }
+
+    #[tokio::test]
+    async fn errors_cannot_be_written_to_a_directory() {
+        let flow: FlowConfig = toml::from_str(
+            r#"
+            input.mqtt.topics = ["test/input"]
+            errors.file.dir = "/tmp/errors"
+            "#,
+        )
+        .unwrap();
+        let rs_transformers = BuiltinTransformers::default();
+        let mut js_runtime = JsRuntime::with_default().await.unwrap();
+        let result = flow
+            .compile(
+                &rs_transformers,
+                &mut js_runtime,
+                Utf8Path::new("/flows"),
+                Utf8PathBuf::from("/flows/my_flow.toml"),
+            )
+            .await;
+        assert_matches!(result.err(), Some(ConfigError::DirectoryErrorsOutput { name }) if name == "my_flow");
+    }
+
+    #[test_case(r#"output.file.format = "bytes""#; "neither path nor dir")]
+    #[test_case(r#"output.file = { path = "/tmp/export.parquet", dir = "/tmp" }"#; "both path and dir")]
+    fn file_output_requires_either_a_path_or_a_directory(flow_toml: &str) {
+        let flow: FlowConfig = toml::from_str(flow_toml).unwrap();
+        assert_matches!(
+            into_flow_output(flow.output, "output"),
+            Err(ConfigError::IncorrectFileOutput(reason)) if reason.starts_with("[output.file]: "),
+            "{flow_toml} should be rejected, naming the section"
         );
     }
 
