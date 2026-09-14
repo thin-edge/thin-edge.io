@@ -8,6 +8,7 @@ use crate::FlowContextHandle;
 use crate::FlowError;
 use crate::JsonValue;
 use crate::Message;
+use crate::MessageFile;
 use crate::Transformer;
 use std::collections::HashMap;
 use std::time::Duration;
@@ -29,11 +30,19 @@ use std::time::SystemTime;
 ///
 /// - any message that cannot be processed (e.g.not a JSON object) is forwarded unchanged
 /// - measurements published on different topics are never grouped together
+/// - measurements written to different files (when the flow output is a directory) are never grouped together
 /// - measurements with conflicting values are never grouped together
 #[derive(Clone)]
 pub struct GroupMeasurements {
     time_window: Duration,
-    batches: HashMap<String, Batch>,
+    batches: HashMap<BatchKey, Batch>,
+}
+
+/// Messages are only grouped with messages sent to the same destination
+#[derive(Clone, Eq, Hash, PartialEq)]
+struct BatchKey {
+    topic: String,
+    file: Option<MessageFile>,
 }
 
 #[derive(Clone)]
@@ -90,19 +99,22 @@ impl Transformer for GroupMeasurements {
             return Ok(vec![message.clone()]);
         };
 
-        let topic = message.topic.clone();
-        match self.batches.remove(&topic) {
+        let key = BatchKey {
+            topic: message.topic.clone(),
+            file: message.file.clone(),
+        };
+        match self.batches.remove(&key) {
             None => {
-                self.batches.insert(topic, batch_seed.into_batch());
+                self.batches.insert(key, batch_seed.into_batch());
                 Ok(vec![])
             }
 
             Some(previous_batch) => {
                 let (updated_batch, maybe_closed) =
                     previous_batch.try_merge(batch_seed, self.time_window);
-                self.batches.insert(topic.clone(), updated_batch);
+                self.batches.insert(key.clone(), updated_batch);
                 match maybe_closed {
-                    Some(closed_batch) => Ok(vec![closed_batch.into_message(topic)]),
+                    Some(closed_batch) => Ok(vec![closed_batch.into_message(key)]),
                     None => Ok(vec![]),
                 }
             }
@@ -120,10 +132,10 @@ impl Transformer for GroupMeasurements {
     ) -> Result<Vec<Message>, FlowError> {
         // Using `self.batches.extract_if` would be more appropriate but requires rust 1.88
         let mut closed_batches = vec![];
-        self.batches.retain(|topic, batch| {
+        self.batches.retain(|key, batch| {
             let can_be_closed = batch.can_be_closed(timestamp, self.time_window);
             if can_be_closed {
-                closed_batches.push(batch.clone().into_message(topic.clone()))
+                closed_batches.push(batch.clone().into_message(key.clone()))
             }
             !can_be_closed
         });
@@ -137,12 +149,15 @@ impl Batch {
         self.system_time + time_window < timestamp
     }
 
-    fn into_message(mut self, topic: String) -> Message {
+    fn into_message(mut self, key: BatchKey) -> Message {
         if let Ok(time) = TimeFormat::Unix.to_json(self.from_event_time) {
             self.payload.insert("time".to_string(), time);
         }
         let payload = serde_json::Value::Object(self.payload).to_string();
-        Message::new(topic, payload)
+        Message {
+            file: key.file,
+            ..Message::new(key.topic, payload)
+        }
     }
 
     /// Try to merge a batch seed into this batch.
@@ -429,6 +444,60 @@ mod tests {
         ] {
             assert_eq!(messages.get(topic).unwrap(), &payload.to_string())
         }
+    }
+
+    #[test]
+    fn messages_written_to_different_files_are_batched_independently_and_keep_their_file() {
+        let context = FlowContextHandle::default();
+        let mut batcher = GroupMeasurements::default(); // time window = 500 ms
+
+        let mut system_time = SystemTime::now();
+        let event_time = 1779887987.0;
+
+        for (file, payload) in [
+            ("a.log", json!({ "time": event_time, "a": 1.0 })),
+            ("b.log", json!({ "time": event_time + 0.1, "b": 2.0 })),
+            ("a.log", json!({ "time": event_time + 0.2, "c": 3.0 })),
+        ] {
+            let msg = Message {
+                file: Some(MessageFile {
+                    name: file.to_string(),
+                }),
+                ..Message::new("topic/1", payload.to_string())
+            };
+            system_time += millis(1);
+            assert!(batcher
+                .on_message(system_time, &msg, &context)
+                .unwrap()
+                .is_empty());
+        }
+
+        let batch = batcher
+            .on_interval(system_time + millis(600), &context)
+            .unwrap();
+        let mut messages: Vec<(String, String)> = batch
+            .into_iter()
+            .map(|msg| {
+                (
+                    msg.file.expect("The file should be kept").name,
+                    String::from_utf8(msg.payload).unwrap(),
+                )
+            })
+            .collect();
+        messages.sort();
+        assert_eq!(
+            messages,
+            vec![
+                (
+                    "a.log".to_string(),
+                    json!({ "a": 1.0, "c": 3.0, "time": event_time }).to_string()
+                ),
+                (
+                    "b.log".to_string(),
+                    json!({ "b": 2.0, "time": event_time + 0.1 }).to_string()
+                ),
+            ]
+        );
     }
 
     #[test]
