@@ -84,8 +84,9 @@ use tedge_mqtt_ext::test_helpers::test_mqtt_box::assert_received_includes_json;
 use tedge_mqtt_ext::test_helpers::test_mqtt_box::assert_received_not_contains_str;
 
 mod alarms_and_events;
-mod custom_operations;
-mod operations;
+mod builtin_operations;
+mod custom_script_operations;
+mod custom_workflow_operations;
 mod registration;
 mod supported_operations;
 
