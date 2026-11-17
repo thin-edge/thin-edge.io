@@ -1,5 +1,5 @@
 use super::*;
-use test_case::test_case;
+use rstest::rstest;
 
 #[tokio::test]
 async fn software_list_is_requested_when_software_update_capability_is_received() {
@@ -16,11 +16,14 @@ async fn software_list_is_requested_when_software_update_capability_is_received(
     );
 }
 
-#[test_case(CommandStatus::Init)]
-#[test_case(CommandStatus::Executing)]
-#[test_case(CommandStatus::Successful)]
+#[rstest]
+#[case::init(CommandStatus::Init)]
+#[case::executing(CommandStatus::Executing)]
+#[case::successful(CommandStatus::Successful)]
 #[tokio::test]
-async fn software_list_is_not_requested_while_a_previous_request_is_pending(status: CommandStatus) {
+async fn software_list_is_not_requested_while_a_previous_request_is_pending(
+    #[case] status: CommandStatus,
+) {
     let mut test = SoftwareListTest::new();
 
     // A software list command issued by this mapper, e.g. before being restarted,

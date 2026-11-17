@@ -1,21 +1,19 @@
 use super::*;
 use rstest::rstest;
-use test_case::test_case;
 
-#[test_case(
+#[rstest]
+#[case::with_the_default_fragments(
     false,
     "101,test-device:device:child1,child1,thin-edge.io-child,false"
-    ; "with the default fragments"
 )]
-#[test_case(
+#[case::with_the_device_fragment(
     true,
     "101,test-device:device:child1,child1,thin-edge.io-child,true"
-    ; "with the device fragment"
 )]
 #[tokio::test]
 async fn convert_child_device_registration(
-    create_with_device_marker: bool,
-    expected: &'static str,
+    #[case] create_with_device_marker: bool,
+    #[case] expected: &'static str,
 ) {
     let tmp_dir = TempTedgeDir::new();
     let mut config = c8y_converter_config(&tmp_dir);
@@ -45,19 +43,23 @@ async fn convert_child_device_registration(
     assert_messages_present(&messages, [("c8y/s/us", expected.into())]);
 }
 
-#[test_case("device/main//", "test-device")]
-#[test_case(
+#[rstest]
+#[case::main_device("device/main//", "test-device")]
+#[case::main_device_service(
     "device/main/service/tedge-agent",
     "test-device:device:main:service:tedge-agent"
 )]
-#[test_case("device/child1//", "test-device:device:child1")]
-#[test_case(
+#[case::child_device("device/child1//", "test-device:device:child1")]
+#[case::child_device_service(
     "device/child1/service/collectd",
     "test-device:device:child1:service:collectd"
 )]
-#[test_case("custom_name///", "test-device:custom_name")]
+#[case::custom_topic_id("custom_name///", "test-device:custom_name")]
 #[tokio::test]
-async fn entity_topic_id_to_c8y_external_id_mapping(entity_topic_id: &str, c8y_external_id: &str) {
+async fn entity_topic_id_to_c8y_external_id_mapping(
+    #[case] entity_topic_id: &str,
+    #[case] c8y_external_id: &str,
+) {
     let entity_topic_id = EntityTopicId::from_str(entity_topic_id).unwrap();
     assert_eq!(
         CumulocityConverter::map_to_c8y_external_id(&entity_topic_id, &"test-device".into()),
@@ -65,11 +67,12 @@ async fn entity_topic_id_to_c8y_external_id_mapping(entity_topic_id: &str, c8y_e
     );
 }
 
-#[test_case("bad+name1", '+')]
-#[test_case("bad/name2", '/')]
-#[test_case("bad#name3", '#')]
-#[test_case("my/very#bad+name", '/')]
-fn sanitize_c8y_external_id(input_id: &str, invalid_char: char) {
+#[rstest]
+#[case::plus("bad+name1", '+')]
+#[case::slash("bad/name2", '/')]
+#[case::hash("bad#name3", '#')]
+#[case::first_of_several("my/very#bad+name", '/')]
+fn sanitize_c8y_external_id(#[case] input_id: &str, #[case] invalid_char: char) {
     assert_eq!(
         CumulocityConverter::validate_external_id(input_id),
         Err(InvalidExternalIdError {
