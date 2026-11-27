@@ -393,6 +393,105 @@ async fn custom_mapper_keys_are_overridden_by_env_variables() {
     );
 }
 
+#[rstest::rstest]
+#[case::c8y("c8y", "TEDGE_C8Y_URL", "mappers.c8y.url", "example.com")]
+#[case::c8y_profile(
+    "c8y.prod",
+    "TEDGE_C8Y_PROFILES_PROD_URL",
+    "mappers.c8y.profiles.prod.url",
+    "example.com"
+)]
+#[case::c8y_nested_key(
+    "c8y",
+    "TEDGE_C8Y_PROXY_BIND_PORT",
+    "mappers.c8y.proxy.bind.port",
+    "1234"
+)]
+#[case::az("az", "TEDGE_AZ_URL", "mappers.az.url", "example.com:8883")]
+#[case::aws("aws", "TEDGE_AWS_URL", "mappers.aws.url", "example.com:8883")]
+#[tokio::test]
+async fn builtin_mapper_keys_are_overridden_by_the_env_variables_of_the_legacy_cloud_key(
+    #[case] mapper: &str,
+    #[case] env_name: &str,
+    #[case] key: &str,
+    #[case] value: &str,
+) {
+    let dir = config_dir_with_mapper(mapper, "");
+    let env = EnvOverrides::from_pairs([(env_name.into(), value.into())]);
+
+    let fed = crate::schema::load_federated_config_with_env(&config_root(&dir), &env)
+        .await
+        .unwrap();
+
+    assert_eq!(fed.read(key).unwrap().as_deref(), Some(value));
+}
+
+#[tokio::test]
+async fn legacy_cloud_env_variables_override_the_mappers_form() {
+    let dir = config_dir_with_mapper("c8y", "");
+    let env = EnvOverrides::from_pairs([
+        (
+            "TEDGE_MAPPERS_C8Y_URL".into(),
+            "mappers-form.example.com".into(),
+        ),
+        ("TEDGE_C8Y_URL".into(), "cloud-form.example.com".into()),
+    ]);
+
+    let fed = crate::schema::load_federated_config_with_env(&config_root(&dir), &env)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        fed.read("mappers.c8y.url").unwrap().as_deref(),
+        Some("cloud-form.example.com")
+    );
+}
+
+#[tokio::test]
+async fn legacy_cloud_env_variables_reach_only_their_own_profile() {
+    let dir = config_dir_with_mapper("c8y", "");
+    add_mapper(&dir, "c8y.prod", "");
+    add_mapper(&dir, "c8y.staging", "");
+    let env = EnvOverrides::from_pairs([
+        ("TEDGE_C8Y_URL".into(), "base.example.com".into()),
+        (
+            "TEDGE_C8Y_PROFILES_PROD_URL".into(),
+            "prod.example.com".into(),
+        ),
+    ]);
+
+    let fed = crate::schema::load_federated_config_with_env(&config_root(&dir), &env)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        [
+            "mappers.c8y.url",
+            "mappers.c8y.profiles.prod.url",
+            "mappers.c8y.profiles.staging.url"
+        ]
+        .map(|key| fed.read(key).unwrap()),
+        [
+            Some("base.example.com".into()),
+            Some("prod.example.com".into()),
+            None
+        ]
+    );
+}
+
+#[tokio::test]
+async fn custom_mapper_keys_ignore_env_variables_without_the_mappers_prefix() {
+    let dir = config_dir_with_mapper("thingsboard", "");
+    let env =
+        EnvOverrides::from_pairs([("TEDGE_THINGSBOARD_URL".into(), "tb.example.com:8883".into())]);
+
+    let fed = crate::schema::load_federated_config_with_env(&config_root(&dir), &env)
+        .await
+        .unwrap();
+
+    assert_eq!(fed.read("mappers.thingsboard.url").unwrap(), None);
+}
+
 #[tokio::test]
 async fn mapper_directories_with_the_same_env_variable_name_fail_every_read_and_write() {
     let dir = config_dir_with_mapper("thingsboard.eu", "url = \"eu.example.com:8883\"\n");

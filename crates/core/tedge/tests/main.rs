@@ -1079,6 +1079,49 @@ mod mapper_config_tests {
         Ok(())
     }
 
+    #[rstest::rstest]
+    #[case::unprofiled("c8y", "TEDGE_C8Y_", &[], "mappers.c8y.")]
+    #[case::profiled(
+        "c8y.prod",
+        "TEDGE_C8Y_PROFILES_PROD_",
+        &["--profile", "prod"],
+        "mappers.c8y.profiles.prod."
+    )]
+    fn a_value_from_an_env_variable_reads_the_same_through_both_engines(
+        #[case] mapper: &str,
+        #[case] env_prefix: &str,
+        #[case] legacy_args: &[&str],
+        #[case] mappers_prefix: &str,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let temp_dir = tempfile::tempdir()?;
+        setup_mapper(&temp_dir, mapper, "");
+
+        for (key, value) in C8Y_VALUES {
+            let env = (
+                format!("{env_prefix}{}", key.replace('.', "_").to_uppercase()),
+                *value,
+            );
+            let legacy = config(
+                &temp_dir,
+                &[&["get", &format!("c8y.{key}")], legacy_args].concat(),
+            )?
+            .env(&env.0, env.1)
+            .assert()
+            .success();
+            let mappers = config(&temp_dir, &["get", &format!("{mappers_prefix}{key}")])?
+                .env(&env.0, env.1)
+                .assert()
+                .success();
+            assert_eq!(
+                String::from_utf8_lossy(&mappers.get_output().stdout),
+                String::from_utf8_lossy(&legacy.get_output().stdout),
+                "{key} from {}",
+                env.0
+            );
+        }
+        Ok(())
+    }
+
     #[test]
     fn both_engines_write_a_value_to_the_mapper_file_in_the_same_format(
     ) -> Result<(), Box<dyn std::error::Error>> {

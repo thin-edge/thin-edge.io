@@ -230,7 +230,17 @@ pub(crate) async fn load_federated_config_with_env(
             fed.mount(mount_prefix, Box::new(colliding))?;
             continue;
         }
-        let mapper_ops = schema.load(config_dir, file, env_prefix, env).await;
+        // A built-in mapper also reads the variables tedge_config reads for
+        // its cloud, e.g. TEDGE_C8Y_URL for `mappers/c8y/` and
+        // TEDGE_C8Y_PROFILES_PROD_URL for `mappers/c8y.prod/`, so `c8y.url`
+        // and `mappers.c8y.url` agree. They are applied last, so they win
+        // over the TEDGE_MAPPERS_* form.
+        let cloud_env_prefix = is_builtin_mapper_name(name)
+            .then(|| env_prefix.replacen("TEDGE_MAPPERS_", "TEDGE_", 1));
+        let env_prefixes: Vec<&str> = std::iter::once(env_prefix.as_str())
+            .chain(cloud_env_prefix.as_deref())
+            .collect();
+        let mapper_ops = schema.load(config_dir, file, &env_prefixes, env).await;
         fed.mount(mount_prefix, mapper_ops)?;
     }
 

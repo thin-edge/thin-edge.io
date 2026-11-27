@@ -51,19 +51,20 @@ impl CloudSchema {
     }
 
     /// Loads `file` under this schema, applying the environment variables
-    /// that start with `env_prefix`
+    /// that start with each of `env_prefixes` in turn, so a variable under a
+    /// later prefix overrides one under an earlier prefix
     pub async fn load(
         self,
         config_dir: &Utf8Path,
         file: ManagedFile,
-        env_prefix: &str,
+        env_prefixes: &[&str],
         env: &EnvOverrides,
     ) -> Box<dyn ConfigOps> {
         match self {
-            Self::C8y => load::<C8yMapperConfig>(config_dir, file, env_prefix, env).await,
+            Self::C8y => load::<C8yMapperConfig>(config_dir, file, env_prefixes, env).await,
             // az and aws read with the generic schema until their own land
             Self::Generic | Self::Az | Self::Aws => {
-                load::<MapperConfig>(config_dir, file, env_prefix, env).await
+                load::<MapperConfig>(config_dir, file, env_prefixes, env).await
             }
         }
     }
@@ -124,7 +125,7 @@ async fn cloud_type_in_file(file: &ManagedFile) -> Option<CloudType> {
 async fn load<S>(
     config_dir: &Utf8Path,
     file: ManagedFile,
-    env_prefix: &str,
+    env_prefixes: &[&str],
     env: &EnvOverrides,
 ) -> Box<dyn ConfigOps>
 where
@@ -132,7 +133,9 @@ where
     S::Dto: for<'a> Facet<'a> + Default + Send + Sync + 'static,
 {
     let mut ops = TypedConfigOps::<S::Dto>::load(manager::<S>(config_dir), file).await;
-    ops.apply_env_with_prefix(env_prefix, env);
+    for prefix in env_prefixes {
+        ops.apply_env_with_prefix(prefix, env);
+    }
     Box::new(ops)
 }
 
