@@ -733,6 +733,7 @@ async fn nested_keys_are_written_as_table_sections() {
 #[case::cloud_type("tb", "cloud_type", "c8y", "az")]
 #[case::tls_enable("tb", "bridge.tls.enable", "false", "true")]
 #[case::host_and_port("c8y", "http", "b.example.com:443", "a.example.com:443")]
+#[case::defaulted_from_the_root_config("c8y", "device.cert_path", "/b.pem", "/a.pem")]
 #[tokio::test]
 async fn single_value_keys_are_replaced_by_add_and_cleared_only_by_removing_their_value(
     #[case] mapper: &str,
@@ -759,6 +760,34 @@ async fn single_value_keys_are_replaced_by_add_and_cleared_only_by_removing_thei
         .await
         .unwrap();
     assert_ne!(fed.read(&key).unwrap().as_deref(), Some(value));
+}
+
+#[tokio::test]
+async fn adding_to_a_list_that_only_has_its_default_keeps_the_default_items() {
+    let dir = config_dir_with_mapper("c8y", "");
+    let mut fed = load_without_env(&dir).await;
+    let key = "mappers.c8y.topics";
+    let mut expected = topics(&fed, key);
+    expected.insert("x/y".into());
+
+    fed.mutate(key, Action::Add("x/y".into())).await.unwrap();
+
+    assert_eq!(topics(&fed, key), expected);
+}
+
+#[tokio::test]
+async fn removing_from_a_list_that_only_has_its_default_keeps_the_other_default_items() {
+    let dir = config_dir_with_mapper("c8y", "");
+    let mut fed = load_without_env(&dir).await;
+    let key = "mappers.c8y.topics";
+    let mut expected = topics(&fed, key);
+    assert!(expected.remove("te/+/+/+/+"));
+
+    fed.mutate(key, Action::Remove("te/+/+/+/+".into()))
+        .await
+        .unwrap();
+
+    assert_eq!(topics(&fed, key), expected);
 }
 
 #[tokio::test]
@@ -1098,6 +1127,12 @@ async fn load_without_env(dir: &TempTedgeDir) -> FederatedConfig {
     crate::schema::load_federated_config_with_env(&config_root(dir), &EnvOverrides::from_pairs([]))
         .await
         .unwrap()
+}
+
+fn topics(fed: &FederatedConfig, key: &str) -> std::collections::BTreeSet<String> {
+    let shown = fed.read(key).unwrap().unwrap();
+    let topics: crate::templates_set::TemplatesSet = shown.parse().unwrap();
+    topics.0.into_iter().collect()
 }
 
 fn add_mapper(dir: &TempTedgeDir, name: &str, mapper_toml: &str) {

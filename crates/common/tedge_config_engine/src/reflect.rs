@@ -174,38 +174,40 @@ pub fn config_unset<T: for<'a> Facet<'a>>(dto: &mut T, key: &str) -> Result<(), 
     poke_dotted_key(dto, key, FieldAction::Unset)
 }
 
-/// Applies the registered `add` semantics for the field at `key`.
+/// Applies the registered `add` semantics for the field at `key`, starting
+/// from `current`, the value `key` reads as
 pub fn config_add<T: for<'a> Facet<'a>>(
     dto: &mut T,
     key: &str,
+    current: Option<&str>,
     value: &str,
     registry: &AppendRemoveRegistry,
 ) -> Result<(), ConfigError> {
     validate_key(T::SHAPE, key)?;
-    let current = config_get(dto, key)?;
     let vtable = registry
         .get_for_key(T::SHAPE, key)
         .unwrap_or_else(|| panic!("No AppendRemoveItem registered for field '{key}'"));
-    let result = (vtable.append_str)(current.as_deref(), value)?;
+    let result = (vtable.append_str)(current, value)?;
     match result {
         Some(v) => config_set(dto, key, &v),
         None => config_unset(dto, key),
     }
 }
 
-/// Applies the registered `remove` semantics for the field at `key`.
+/// Applies the registered `remove` semantics for the field at `key`, starting
+/// from `current`, the value `key` reads as
 pub fn config_remove<T: for<'a> Facet<'a>>(
     dto: &mut T,
     key: &str,
+    current: Option<&str>,
     value: &str,
     registry: &AppendRemoveRegistry,
 ) -> Result<(), ConfigError> {
     validate_key(T::SHAPE, key)?;
-    let current = config_get(dto, key)?;
     let vtable = registry
         .get_for_key(T::SHAPE, key)
         .unwrap_or_else(|| panic!("No AppendRemoveItem registered for field '{key}'"));
-    let result = (vtable.remove_str)(current.as_deref(), value)?;
+    let result = (vtable.remove_str)(current, value)?;
     match result {
         Some(v) => config_set(dto, key, &v),
         None => config_unset(dto, key),

@@ -1123,6 +1123,34 @@ mod mapper_config_tests {
     }
 
     #[test]
+    fn adding_to_and_removing_from_a_defaulted_list_gives_the_same_list_through_both_engines(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let mut topics = Vec::new();
+        for prefix in ["c8y.", "mappers.c8y."] {
+            let temp_dir = tempfile::tempdir()?;
+            setup_mapper(&temp_dir, "c8y", "");
+            let key = format!("{prefix}topics");
+
+            config(&temp_dir, &["add", &key, "x/y"])?.assert().success();
+            config(&temp_dir, &["remove", &key, "te/+/+/+/+"])?
+                .assert()
+                .success();
+
+            topics.push((
+                get(&temp_dir, "c8y.topics")?,
+                get(&temp_dir, "mappers.c8y.topics")?,
+            ));
+        }
+        let (legacy_written, mappers_written) = (&topics[0], &topics[1]);
+        assert_eq!(legacy_written.0, legacy_written.1, "written through c8y.");
+        assert_eq!(
+            mappers_written, legacy_written,
+            "written through mappers.c8y."
+        );
+        Ok(())
+    }
+
+    #[test]
     fn both_engines_write_a_value_to_the_mapper_file_in_the_same_format(
     ) -> Result<(), Box<dyn std::error::Error>> {
         for (key, value) in C8Y_VALUES {
