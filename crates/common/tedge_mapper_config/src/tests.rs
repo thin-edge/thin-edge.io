@@ -896,6 +896,47 @@ async fn mapper_schema_is_chosen_by_cloud_type_then_by_directory_name(
     assert_eq!(CloudSchema::resolve(name, &file).await, expected);
 }
 
+#[rstest::rstest]
+#[case::cloud("mappers.c8y.url")]
+#[case::profile("mappers.c8y.profiles.prod.url")]
+#[case::cloud_type("mappers.c8y.cloud_type")]
+#[tokio::test]
+async fn writes_to_a_builtin_mapper_whose_config_is_still_in_tedge_toml_are_refused(
+    #[case] key: &str,
+) {
+    let dir = TempTedgeDir::new();
+    dir.file("tedge.toml")
+        .with_raw_content("[c8y]\nurl = \"old.example.com\"\n");
+
+    let err = crate::mutate_mapper_key(&config_root(&dir), key, Action::Set("c8y".into()), false)
+        .await
+        .unwrap_err();
+
+    assert!(
+        err.to_string().contains("tedge config upgrade"),
+        "error should say how to migrate: {err}"
+    );
+    assert!(!dir.path().join("mappers").exists());
+}
+
+#[tokio::test]
+async fn writes_to_a_builtin_mapper_are_allowed_when_another_cloud_is_still_in_tedge_toml() {
+    let dir = config_dir_with_mapper("c8y", "");
+    dir.file("tedge.toml")
+        .with_raw_content("[az]\nurl = \"az.example.com\"\n");
+
+    crate::mutate_mapper_key(
+        &config_root(&dir),
+        "mappers.c8y.url",
+        Action::Set("new.example.com".into()),
+        false,
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(read_mapper_file(&dir, "c8y"), "url = \"new.example.com\"\n");
+}
+
 #[tokio::test]
 async fn changing_cloud_type_that_would_delete_keys_is_refused_naming_every_one() {
     let original = "url = \"tb.example.com:8883\"\n\n[bridge]\nclean_session = true\n";

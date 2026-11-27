@@ -278,6 +278,15 @@ pub async fn mutate_mapper_key(
     action: Action,
     force: bool,
 ) -> Result<(), ConfigError> {
+    // Until `tedge config upgrade` moves a cloud's table out of tedge.toml,
+    // tedge_config reads that cloud from tedge.toml, and creating
+    // mappers/<cloud>/ would make it ignore everything there
+    if let Some(cloud) = builtin_cloud_still_in_tedge_toml(config_root, key).await {
+        return Err(ConfigError::CloudConfigInTedgeToml {
+            key: key.to_owned(),
+            cloud,
+        });
+    }
     if let Some(name) = mapper_whose_cloud_type_is(config_root, key).await {
         let file = mapper_file(config_root, &name);
         let change =
@@ -289,6 +298,20 @@ pub async fn mutate_mapper_key(
     let mut fed = load_federated_config(config_root).await?;
     mount_builtin_mapper(&mut fed, config_root, key)?;
     fed.mutate(key, action).await
+}
+
+/// The built-in cloud `key` belongs to, if tedge.toml still has its table
+async fn builtin_cloud_still_in_tedge_toml(config_root: &TedgePaths, key: &str) -> Option<String> {
+    let name = extract_builtin_mapper_name(key)?;
+    let cloud = name
+        .split_once('.')
+        .map_or(name.as_str(), |(cloud, _)| cloud);
+    let content = managed_file(config_root, "tedge.toml")
+        .read_to_string()
+        .await
+        .ok()??;
+    let tedge_toml: toml::Table = content.parse().ok()?;
+    tedge_toml.contains_key(cloud).then(|| cloud.to_owned())
 }
 
 /// The mapper directory `key` is the `cloud_type` of, if it is one

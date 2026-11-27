@@ -66,6 +66,8 @@ pub enum ConfigError {
     },
     #[error("A config source is already mounted at prefix '{0}'")]
     DuplicatePrefix(String),
+    #[error("Not writing '{key}', as the {cloud} configuration is still in tedge.toml; run 'tedge config upgrade' to move it to mappers/{cloud}/mapper.toml first")]
+    CloudConfigInTedgeToml { key: String, cloud: String },
     #[error("Not writing {path}, as it has keys this schema doesn't know: {}", keys.join(", "))]
     UnknownKeysInFile {
         path: camino::Utf8PathBuf,
