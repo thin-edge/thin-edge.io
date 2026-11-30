@@ -111,15 +111,15 @@ mod tests {
             cloud: "c8y-second".into(),
             cloud_type: Some("c8y".into()),
             url: Some("example.cumulocity.com".into()),
-            register: Some("basic".into()),
+            register: Some("basic-preregistered".into()),
             device_id: Some("demo01".into()),
             set: BTreeMap::from([("c8y-second.mqtt_service.enabled".into(), "true".into())]),
-            env: vec!["C8Y_BOOTSTRAP_USER".into()],
+            env: vec!["C8Y_DEVICE_PASSWORD".into()],
             ..Default::default()
         };
         let json = serde_json::to_string_pretty(&[invocation]).unwrap();
         // secrets are captured by name only
-        assert!(json.contains("C8Y_BOOTSTRAP_USER"));
+        assert!(json.contains("C8Y_DEVICE_PASSWORD"));
         // appending a second instance is a plain array edit
         let appended = json.replacen(
             '[',

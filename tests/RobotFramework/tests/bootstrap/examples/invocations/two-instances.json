@@ -2,10 +2,11 @@
   {
     "cloud": "c8y",
     "url": "example.cumulocity.com",
-    "register": "basic",
+    "register": "basic-preregistered",
     "device_id": "device01",
     "env": [
-      "C8Y_BOOTSTRAP_PASSWORD"
+      "C8Y_DEVICE_USER",
+      "C8Y_DEVICE_PASSWORD"
     ]
   },
   {

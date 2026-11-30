@@ -362,7 +362,7 @@ fi
 ## Customizing the bootstrapping prompts
 
 Most clouds have their own configuration, and their own way of provisioning a device.
-Cumulocity alone offers username/password credentials,
+Cumulocity alone offers pre-registered username/password credentials,
 a certificate issued by its certificate authority, or a self-signed certificate.
 A *cloud descriptor* declares this for a cloud:
 the questions the wizard asks, the registration methods on offer,

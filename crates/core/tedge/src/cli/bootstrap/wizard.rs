@@ -489,35 +489,32 @@ mod tests {
 
     #[test]
     fn seeded_answers_skip_their_questions_and_inputs_come_from_the_environment() {
-        // only the device id and the MQTT setting are asked;
-        // the basic method's password is taken from the environment,
-        // its user from the descriptor default (empty answer),
-        // and the optional security token is left empty
-        let (mut prompter, transcript) =
-            scripted("demo01\n\n\n\n", &[("C8Y_BOOTSTRAP_PASSWORD", "secret")]);
+        // only the device id, the MQTT setting and the device username
+        // are asked; the device password is taken from the environment
+        let (mut prompter, transcript) = scripted(
+            "demo01\n\nt1234/device_demo01\n",
+            &[("C8Y_DEVICE_PASSWORD", "secret")],
+        );
         let seed = WizardSeed {
             cloud: Some("c8y".into()),
             url: Some("example.cumulocity.com".into()),
-            register: Some("basic".into()),
+            register: Some("basic-preregistered".into()),
             device_id: None,
             set_keys: vec![],
         };
         let answers = run(&builtin_descriptors(), &seed, &mut prompter).unwrap();
-        assert_eq!(answers.register.as_deref(), Some("basic"));
+        assert_eq!(answers.register.as_deref(), Some("basic-preregistered"));
         assert_eq!(answers.url.as_deref(), Some("example.cumulocity.com"));
         assert_eq!(
             answers.hook_envs,
             vec![(
-                "C8Y_BOOTSTRAP_USER".to_owned(),
-                "management/devicebootstrap".to_owned()
+                "C8Y_DEVICE_USER".to_owned(),
+                "t1234/device_demo01".to_owned()
             )]
         );
         let text = transcript.text();
         assert!(!text.contains("Select the cloud"), "{text}");
-        assert!(
-            text.contains("taken from $C8Y_BOOTSTRAP_PASSWORD"),
-            "{text}"
-        );
+        assert!(text.contains("taken from $C8Y_DEVICE_PASSWORD"), "{text}");
     }
 
     #[test]
@@ -537,16 +534,16 @@ mod tests {
 
     #[test]
     fn a_missing_required_input_is_an_error() {
-        let (mut prompter, _) = scripted("demo01\n\n\n\n", &[]);
+        let (mut prompter, _) = scripted("demo01\n\nt1234/device_demo01\n\n", &[]);
         let seed = WizardSeed {
             cloud: Some("c8y".into()),
             url: Some("example.cumulocity.com".into()),
-            register: Some("basic".into()),
+            register: Some("basic-preregistered".into()),
             device_id: None,
             set_keys: vec![],
         };
         let err = run(&builtin_descriptors(), &seed, &mut prompter).unwrap_err();
-        assert!(err.to_string().contains("$C8Y_BOOTSTRAP_PASSWORD"), "{err}");
+        assert!(err.to_string().contains("$C8Y_DEVICE_PASSWORD"), "{err}");
     }
 
     #[test]

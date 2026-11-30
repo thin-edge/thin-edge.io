@@ -223,12 +223,12 @@ After the register phase it verifies that the expected artifacts exist
 (a certificate and key, or a credentials file),
 and the connect step is the real backstop.
 
-Only Cumulocity has built-in registration methods (`c8y-ca`, `self-signed`, `basic`, `basic-preregistered`).
+Only Cumulocity has built-in registration methods (`c8y-ca`, `self-signed`, `basic-preregistered`).
 Azure and AWS have no device-side registration story in the core,
 so on those clouds, and on custom mappers, a hook-executed method is the default.
-The `basic` method sends a security token with its credentials request
-so an operator can prove the request came from the device they are looking at;
 `basic-preregistered` needs no exchange at all and therefore also completes under `--offline`.
+Requesting username/password credentials with the tenant's bootstrap user is not built in:
+it can be provided by a register hook if needed.
 
 ### Cloud descriptors are metadata, not code
 

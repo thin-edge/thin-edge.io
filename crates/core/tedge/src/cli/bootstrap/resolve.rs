@@ -37,9 +37,6 @@ pub enum RegistrationMethod {
     C8yCa,
     /// Create a self-signed certificate and upload it using user credentials
     SelfSigned,
-    /// Username/password device credentials (basic auth),
-    /// requested via the bootstrap user exchange
-    Basic,
     /// Store pre-registered device credentials (basic auth),
     /// issued out of band - no cloud exchange, so it also works offline
     BasicPreregistered,
@@ -54,7 +51,6 @@ impl RegistrationMethod {
         match name {
             c8y::method::CA => Some(Self::C8yCa),
             c8y::method::SELF_SIGNED => Some(Self::SelfSigned),
-            c8y::method::BASIC => Some(Self::Basic),
             c8y::method::BASIC_PREREGISTERED => Some(Self::BasicPreregistered),
             _ => None,
         }
@@ -65,7 +61,6 @@ impl RegistrationMethod {
         match self {
             Self::C8yCa => Some(c8y::method::CA),
             Self::SelfSigned => Some(c8y::method::SELF_SIGNED),
-            Self::Basic => Some(c8y::method::BASIC),
             Self::BasicPreregistered => Some(c8y::method::BASIC_PREREGISTERED),
             Self::Hook { method } => method.as_deref(),
         }
@@ -554,8 +549,8 @@ register = [
         );
         // built-in names keep working even if omitted from the override
         assert_eq!(
-            resolve_register_method(true, &c8y, Some(&descriptor), Some("basic")).unwrap(),
-            RegistrationMethod::Basic
+            resolve_register_method(true, &c8y, Some(&descriptor), Some("self-signed")).unwrap(),
+            RegistrationMethod::SelfSigned
         );
     }
 

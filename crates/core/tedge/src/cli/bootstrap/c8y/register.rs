@@ -1,5 +1,5 @@
 //! The built-in Cumulocity registration methods:
-//! `c8y-ca`, `self-signed`, `basic` and `basic-preregistered`
+//! `c8y-ca`, `self-signed` and `basic-preregistered`
 
 use super::basic;
 use super::create_parent_dir;
@@ -30,7 +30,6 @@ use crate::command::BuildCommand;
 use crate::command::Command;
 use crate::log::MaybeFancy;
 use anyhow::anyhow;
-use anyhow::Context;
 use c8y_api::http_proxy::read_c8y_credentials;
 use c8y_api::registration;
 use c8y_api::registration::DeviceCredentials;
@@ -61,17 +60,6 @@ struct BasicAuthTarget {
     persist_credentials_path: bool,
 }
 
-/// How basic-auth credentials are obtained
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum BasicAuthSource {
-    /// Requested via the tenant's bootstrap user, polling until an
-    /// operator accepts the registration
-    Requested,
-    /// Issued out of band and supplied as inputs (no cloud exchange,
-    /// so this also works offline)
-    Preregistered,
-}
-
 impl BootstrapCommand {
     /// Register with one of the built-in Cumulocity methods
     pub(in crate::cli::bootstrap) async fn register_builtin(
@@ -81,14 +69,9 @@ impl BootstrapCommand {
         // The certificate methods need the cloud: defer obtaining the
         // certificate, but persist the device identity - it is local
         // configuration, and the staged services need it.
-        // The basic methods handle offline themselves (their auth switch
-        // and credentials path are local configuration too)
-        if self.offline
-            && !matches!(
-                self.register,
-                RegistrationMethod::Basic | RegistrationMethod::BasicPreregistered
-            )
-        {
+        // The basic-preregistered method handles offline itself (its auth
+        // switch and credentials path are local configuration too)
+        if self.offline && !matches!(self.register, RegistrationMethod::BasicPreregistered) {
             self.ui.line(
                 "offline: registration deferred - \
                  re-run this command once the device is online",
@@ -106,13 +89,8 @@ impl BootstrapCommand {
                 None => self.register_c8y_ca(config).await,
             },
             RegistrationMethod::SelfSigned => self.register_self_signed(config).await,
-            RegistrationMethod::Basic => {
-                self.register_basic_auth(&config, BasicAuthSource::Requested)
-                    .await
-            }
             RegistrationMethod::BasicPreregistered => {
-                self.register_basic_auth(&config, BasicAuthSource::Preregistered)
-                    .await
+                self.register_basic_preregistered(&config).await
             }
             RegistrationMethod::Hook { .. } => unreachable!("hook methods never reach here"),
         }
@@ -289,7 +267,7 @@ impl BootstrapCommand {
                  use {}, {}, or a register hook",
                 method::SELF_SIGNED,
                 method::CA,
-                method::BASIC
+                method::BASIC_PREREGISTERED
             )
             .into());
         }
@@ -376,17 +354,16 @@ impl BootstrapCommand {
         })
     }
 
-    /// Username/password (basic auth) registration.
+    /// Username/password (basic auth) registration with pre-registered credentials.
     ///
-    /// Obtains the credentials (requested from the platform, or supplied
-    /// pre-registered), stores them (mode 600), then switches the instance
+    /// Takes the credentials issued out of band (no cloud exchange,
+    /// so this also works offline), stores them (mode 600), then switches the instance
     /// to basic auth, points it at the credentials, and persists the
     /// device id the credentials belong to — it cannot be derived from a
     /// certificate in this mode and is required as the MQTT client id
-    async fn register_basic_auth(
+    async fn register_basic_preregistered(
         &self,
         config: &TEdgeConfig,
-        source: BasicAuthSource,
     ) -> Result<(), MaybeFancy<anyhow::Error>> {
         let target = self.basic_auth_target(config).await?;
         let path = &target.credentials_path;
@@ -404,48 +381,23 @@ impl BootstrapCommand {
             self.ui.line(&format!(
                 "would store device credentials (basic auth) at {path}"
             ));
-        } else if self.offline && source == BasicAuthSource::Requested {
-            // the credentials request needs the cloud: deferred -
-            // the auth switch and identity below are local configuration
-            self.ui.line(
-                "offline: credentials request deferred - \
-                 re-run this command once the device is online",
-            );
         } else {
-            let (credentials, device_id) = match source {
-                BasicAuthSource::Preregistered => {
-                    let (username, password) = self.credential_inputs(
-                        method::BASIC_PREREGISTERED,
-                        "the issued device credentials",
-                        env::DEVICE_USER,
-                        env::DEVICE_PASSWORD,
-                    )?;
-                    let credentials = DeviceCredentials { username, password };
-                    let device_id = self.resolve_preregistered_device_id(&credentials)?;
-                    match (&target.http_host, self.offline) {
-                        (_, true) => self.detail("offline: skipping the credentials verification"),
-                        (Some(host), false) => {
-                            self.verify_device_credentials(config, host, &credentials)
-                                .await?
-                        }
-                        (None, false) => {}
-                    }
-                    (credentials, device_id)
+            let (username, password) = self.credential_inputs(
+                method::BASIC_PREREGISTERED,
+                "the issued device credentials",
+                env::DEVICE_USER,
+                env::DEVICE_PASSWORD,
+            )?;
+            let credentials = DeviceCredentials { username, password };
+            let device_id = self.resolve_preregistered_device_id(&credentials)?;
+            match (&target.http_host, self.offline) {
+                (_, true) => self.detail("offline: skipping the credentials verification"),
+                (Some(host), false) => {
+                    self.verify_device_credentials(config, host, &credentials)
+                        .await?
                 }
-                BasicAuthSource::Requested => {
-                    let device_id = effective_id
-                        .clone()
-                        .ok_or_else(|| missing_device_id_error(method::BASIC))?;
-                    let host = target
-                        .http_host
-                        .as_ref()
-                        .context("The Cumulocity URL is not configured; pass --url")?;
-                    let credentials = self
-                        .request_device_credentials(config, host, &device_id)
-                        .await?;
-                    (credentials, device_id)
-                }
-            };
+                (None, false) => {}
+            }
             basic::store_credentials(path, &credentials).await?;
             self.ui.line(&format!("credentials stored at {path}"));
             registered_device_id = Some(device_id);

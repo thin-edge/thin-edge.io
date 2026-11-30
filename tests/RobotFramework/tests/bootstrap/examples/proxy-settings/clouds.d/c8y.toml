@@ -24,10 +24,6 @@ name = "self-signed"
 description = "Create a self-signed certificate and upload it using user credentials"
 
 [[register]]
-name = "basic"
-description = "Request username/password device credentials via the bootstrap user (device not registered yet)"
-
-[[register]]
 name = "basic-preregistered"
 description = "The device is already pre-registered: store its issued username/password"
 

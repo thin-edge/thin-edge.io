@@ -87,7 +87,7 @@
           "default": false
         },
         "inputs": {
-          "description": "Inputs the method needs, passed to the register hooks via environment variables. Restating a built-in c8y method (`c8y-ca`, `self-signed`, `basic`, `basic-preregistered`) without inputs keeps the compiled-in ones.",
+          "description": "Inputs the method needs, passed to the register hooks via environment variables. Restating a built-in c8y method (`c8y-ca`, `self-signed`, `basic-preregistered`) without inputs keeps the compiled-in ones.",
           "type": "array",
           "items": { "$ref": "#/$defs/methodInput" }
         },

@@ -1,7 +1,7 @@
 //! The Cumulocity-specific parts of the bootstrap pipeline
 //!
 //! Cumulocity is the only cloud with built-in registration methods
-//! (`c8y-ca`, `self-signed`, `basic`, `basic-preregistered`),
+//! (`c8y-ca`, `self-signed`, `basic-preregistered`),
 //! an MQTT endpoint discovered from the HTTP one,
 //! and per-instance defaults (topic prefix, proxy port, certificate paths)
 //! keeping several instances from clashing.
@@ -37,7 +37,6 @@ pub const CLOUD: &str = "c8y";
 pub mod method {
     pub const CA: &str = "c8y-ca";
     pub const SELF_SIGNED: &str = "self-signed";
-    pub const BASIC: &str = "basic";
     pub const BASIC_PREREGISTERED: &str = "basic-preregistered";
 }
 
@@ -50,10 +49,6 @@ pub mod env {
     pub const USER: &str = "C8Y_USER";
     pub const PASSWORD: &str = "C8Y_PASSWORD";
     pub const PASSWORD_DEPRECATED: &str = "C8YPASS";
-    /// The basic method's inputs
-    pub const BOOTSTRAP_USER: &str = "C8Y_BOOTSTRAP_USER";
-    pub const BOOTSTRAP_PASSWORD: &str = "C8Y_BOOTSTRAP_PASSWORD";
-    pub const SECURITY_TOKEN: &str = "C8Y_SECURITY_TOKEN";
     /// The basic-preregistered method's inputs
     pub const DEVICE_USER: &str = "C8Y_DEVICE_USER";
     pub const DEVICE_PASSWORD: &str = "C8Y_DEVICE_PASSWORD";
@@ -201,7 +196,7 @@ mod tests {
         assert!(command.pending_registration_url(&config).await.is_some());
 
         // only the c8y-ca method registers this way
-        command.register = RegistrationMethod::Basic;
+        command.register = RegistrationMethod::BasicPreregistered;
         assert_eq!(command.pending_registration_url(&config).await, None);
     }
 }

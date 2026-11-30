@@ -12,13 +12,13 @@ Test Tags           theme:bootstrap    theme:plugins    theme:c8y
 
 *** Test Cases ***
 Preflight Passes For A Reachable Server
-    [Documentation]    A run with dummy bootstrap credentials stops cheaply at
+    [Documentation]    A run with dummy device credentials stops cheaply at
     ...    the register step - proving the pipeline made it through the
     ...    prepare phase, i.e. the preflight passed
     Install Example Files    preflight/prepare.d/05_preflight    prepare.d
     ${domain}=    Cumulocity.Get Domain
     ${output}=    Execute Command
-    ...    cmd=env C8Y_BOOTSTRAP_PASSWORD=dummy tedge bootstrap c8y --url "${domain}" --device-id "${DEVICE_SN}" --register basic 2>&1
+    ...    cmd=env C8Y_DEVICE_USER="t0/device_${DEVICE_SN}" C8Y_DEVICE_PASSWORD=dummy tedge bootstrap c8y --url "${domain}" --device-id "${DEVICE_SN}" --register basic-preregistered 2>&1
     ...    exp_exit_code=!0
     Should Not Contain    ${output}    Preflight failed
     Should Contain    ${output}    rejected
@@ -28,7 +28,7 @@ Preflight Passes For A Reachable Server
 Preflight Blocks An Unreachable Server Before Anything Is Written
     Install Example Files    preflight/prepare.d/05_preflight    prepare.d
     ${output}=    Execute Command
-    ...    cmd=env C8Y_BOOTSTRAP_PASSWORD=dummy tedge bootstrap c8y --url tedge-does-not-exist.invalid --device-id "${DEVICE_SN}" --register basic 2>&1
+    ...    cmd=env C8Y_DEVICE_USER="t0/device_${DEVICE_SN}" C8Y_DEVICE_PASSWORD=dummy tedge bootstrap c8y --url tedge-does-not-exist.invalid --device-id "${DEVICE_SN}" --register basic-preregistered 2>&1
     ...    exp_exit_code=!0
     Should Contain    ${output}    cannot resolve
     # aborted in the prepare phase: nothing was configured
@@ -68,7 +68,7 @@ Nearest Endpoint Is Selected Without A URL
     Install Example Files    nearest-endpoint/prepare.d/20_nearest_endpoint    prepare.d
     ${domain}=    Cumulocity.Get Domain
     Execute Command
-    ...    cmd=env BOOTSTRAP_ENDPOINT_CANDIDATES="tedge-dead-endpoint.invalid ${domain}" C8Y_BOOTSTRAP_PASSWORD=dummy tedge bootstrap c8y --device-id "${DEVICE_SN}" --register basic
+    ...    cmd=env BOOTSTRAP_ENDPOINT_CANDIDATES="tedge-dead-endpoint.invalid ${domain}" C8Y_DEVICE_USER="t0/device_${DEVICE_SN}" C8Y_DEVICE_PASSWORD=dummy tedge bootstrap c8y --device-id "${DEVICE_SN}" --register basic-preregistered
     ...    exp_exit_code=!0
     ${url}=    Execute Command    cmd=tedge config get c8y.url    strip=True
     Should Be Equal    ${url}    ${domain}
@@ -84,8 +84,8 @@ Proxy Question Is Added By A Site Descriptor Override
     Install Example Files    proxy-settings/clouds.d/c8y.toml    clouds.d
     ${output}=    Execute Command    cmd=tedge bootstrap c8y --describe
     Should Contain    ${output}    proxy.address (global)
-    # the override restates the basic method: the compiled-in inputs are kept
-    Should Contain    ${output}    $C8Y_BOOTSTRAP_PASSWORD
+    # the override restates the basic-preregistered method: the compiled-in inputs are kept
+    Should Contain    ${output}    $C8Y_DEVICE_PASSWORD
 
 Hidden Clouds Are Not Offered But Still Work
     Install Example Files    hide-clouds/clouds.d/az.ignore    clouds.d
@@ -105,10 +105,10 @@ Captured Invocations Are Checked Upfront Before Replaying
     ${output}=    Execute Command
     ...    cmd=tedge bootstrap --from /etc/tedge/two-instances.json --dry-run 2>&1
     ...    exp_exit_code=!0
-    Should Contain    ${output}    C8Y_BOOTSTRAP_PASSWORD
+    Should Contain    ${output}    C8Y_DEVICE_PASSWORD
     Should Contain    ${output}    ACME_TOKEN
     Execute Command
-    ...    cmd=env C8Y_BOOTSTRAP_PASSWORD=dummy ACME_TOKEN=dummy tedge bootstrap --from /etc/tedge/two-instances.json --dry-run
+    ...    cmd=env C8Y_DEVICE_USER=t0/device_device01 C8Y_DEVICE_PASSWORD=dummy ACME_TOKEN=dummy tedge bootstrap --from /etc/tedge/two-instances.json --dry-run
 
 A Custom Cloud Registers Via Its Packaged Hook
     Install Example Files    custom-cloud/clouds.d/acme.toml    clouds.d
@@ -130,16 +130,17 @@ A Custom Cloud Registers Via Its Packaged Hook
 Offline Firstboot Composition Saves A Replayable Invocation
     ${domain}=    Cumulocity.Get Domain
     Execute Command
-    ...    cmd=tedge bootstrap c8y --url "${domain}" --device-id firstboot01 --register basic --offline --save /etc/tedge/bootstrap.json
-    # the saved invocation lists the required inputs by name (never values)
+    ...    cmd=env DEVICE_ONE_TIME_PASSWORD=firstboot-secret tedge bootstrap c8y --url "${domain}" --device-id firstboot01 --register c8y-ca --offline --save /etc/tedge/bootstrap.json
+    # the saved invocation lists the inputs it relied on by name (never values)
     ${saved}=    Execute Command    cmd=cat /etc/tedge/bootstrap.json
-    Should Contain    ${saved}    C8Y_BOOTSTRAP_PASSWORD
+    Should Contain    ${saved}    DEVICE_ONE_TIME_PASSWORD
+    Should Not Contain    ${saved}    firstboot-secret
     Should Not Contain    ${saved}    offline
     # the completion replay refuses to start while the environment is incomplete
     ${output}=    Execute Command
     ...    cmd=tedge bootstrap --from /etc/tedge/bootstrap.json 2>&1
     ...    exp_exit_code=!0
-    Should Contain    ${output}    C8Y_BOOTSTRAP_PASSWORD
+    Should Contain    ${output}    DEVICE_ONE_TIME_PASSWORD
 
 Mosquitto Is Exposed To External Services
     Install Example Files

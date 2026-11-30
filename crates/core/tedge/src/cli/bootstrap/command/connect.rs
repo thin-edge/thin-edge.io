@@ -42,7 +42,7 @@ impl BootstrapCommand {
                  to stage the services offline",
             );
         }
-        if matches!(self.register, RegistrationMethod::Basic)
+        if matches!(self.register, RegistrationMethod::BasicPreregistered)
             && !self.registration_present(&config).await
         {
             return Some(

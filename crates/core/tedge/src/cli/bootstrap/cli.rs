@@ -65,7 +65,7 @@ pub struct TEdgeBootstrapCli {
     ///
     /// The available methods depend on the cloud
     /// (declared by its cloud descriptor):
-    /// c8y offers c8y-ca (default), self-signed, basic and basic-preregistered;
+    /// c8y offers c8y-ca (default), self-signed and basic-preregistered;
     /// other clouds offer the methods of their register.d hooks
     #[clap(long)]
     register: Option<String>,

@@ -350,28 +350,6 @@ secret = true
 required = false
 
 [[clouds.register]]
-name = "{basic}"
-description = "Request username/password device credentials via the bootstrap user (device not registered yet)"
-
-[[clouds.register.inputs]]
-name = "bootstrap user"
-env = "{bootstrap_user}"
-description = "The tenant's device bootstrap user"
-default = "management/devicebootstrap"
-
-[[clouds.register.inputs]]
-name = "bootstrap password"
-env = "{bootstrap_password}"
-description = "The tenant's device bootstrap password, issued by the platform operator"
-secret = true
-
-[[clouds.register.inputs]]
-name = "security token"
-env = "{security_token}"
-description = "Entered by the operator when accepting the registration, on tenants that demand one; generated when empty"
-required = false
-
-[[clouds.register]]
 name = "{basic_preregistered}"
 description = "The device is already pre-registered: store its issued username/password"
 
@@ -428,14 +406,10 @@ description = "Delegate registration to the bootstrap.d/register.d hooks (e.g. f
         c8y = c8y::CLOUD,
         c8y_ca = c8y::method::CA,
         self_signed = c8y::method::SELF_SIGNED,
-        basic = c8y::method::BASIC,
         basic_preregistered = c8y::method::BASIC_PREREGISTERED,
         one_time_password = c8y::env::ONE_TIME_PASSWORD,
         c8y_user = c8y::env::USER,
         c8y_password = c8y::env::PASSWORD,
-        bootstrap_user = c8y::env::BOOTSTRAP_USER,
-        bootstrap_password = c8y::env::BOOTSTRAP_PASSWORD,
-        security_token = c8y::env::SECURITY_TOKEN,
         device_user = c8y::env::DEVICE_USER,
         device_password = c8y::env::DEVICE_PASSWORD,
         hook = HOOK_METHOD,
@@ -665,7 +639,7 @@ name = "site token"
 env = "SITE_TOKEN"
 
 [[register]]
-name = "basic"
+name = "basic-preregistered"
 
 [[register]]
 name = "vendor-pki"
@@ -676,12 +650,15 @@ name = "vendor-pki"
         let descriptors = load_descriptors(&[root]).await.unwrap();
         let c8y = descriptors.iter().find(|d| d.cloud == "c8y").unwrap();
         // restated without inputs: the compiled-in inputs are kept
-        let basic = c8y.method("basic").unwrap();
-        assert!(basic.inputs.iter().any(|i| i.env == "C8Y_BOOTSTRAP_USER"));
-        assert!(basic
+        let preregistered = c8y.method("basic-preregistered").unwrap();
+        assert!(preregistered
             .inputs
             .iter()
-            .any(|i| i.env == "C8Y_BOOTSTRAP_PASSWORD"));
+            .any(|i| i.env == "C8Y_DEVICE_USER"));
+        assert!(preregistered
+            .inputs
+            .iter()
+            .any(|i| i.env == "C8Y_DEVICE_PASSWORD"));
         // an override's own input declaration wins
         let ca = c8y.method("c8y-ca").unwrap();
         assert_eq!(ca.inputs.len(), 1);

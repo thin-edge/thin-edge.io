@@ -40,7 +40,7 @@ Options:
       --register <REGISTER>
           How the device obtains its credentials.
           
-          The available methods depend on the cloud (declared by its cloud descriptor): c8y offers c8y-ca (default), self-signed, basic and basic-preregistered; other clouds offer the methods of their register.d hooks
+          The available methods depend on the cloud (declared by its cloud descriptor): c8y offers c8y-ca (default), self-signed and basic-preregistered; other clouds offer the methods of their register.d hooks
 
       --device-id <DEVICE_ID>
           The device identifier to be used as the certificate common name
