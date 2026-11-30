@@ -612,6 +612,64 @@ register = [
     }
 
     #[tokio::test]
+    async fn an_offline_run_saves_the_required_inputs_it_did_not_collect() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config_dir = camino::Utf8Path::from_path(tmp.path()).unwrap();
+        let config = TEdgeConfig::load_toml_str_with_root_dir(config_dir, "");
+        // unique names: the resolution also reads the process environment
+        let descriptors: Vec<CloudDescriptor> = vec![toml::from_str(
+            r#"
+cloud = "acme-offline"
+
+[[register]]
+name = "token"
+default = true
+
+[[register.inputs]]
+name = "token"
+env = "ACME_OFFLINE_TEST_TOKEN"
+
+[[register.inputs]]
+name = "note"
+env = "ACME_OFFLINE_TEST_NOTE"
+required = false
+
+[[register.inputs]]
+name = "user"
+env = "ACME_OFFLINE_TEST_USER"
+default = "admin"
+"#,
+        )
+        .unwrap()];
+        let args = EffectiveArgs {
+            cloud_name: "acme-offline".into(),
+            profile: None,
+            cloud_type_flag: None,
+            url: Some("acme.example.com".into()),
+            register: None,
+            device_id: Some("acme01".into()),
+            settings: vec![],
+            hook_envs: vec![],
+            replay_env: vec![],
+            re_register: false,
+            clean: false,
+            from_wizard: false,
+        };
+        let options = RunOptions {
+            offline: true,
+            dry_run: true,
+            connect_timeout: None,
+        };
+        let ui = Arc::new(Ui::new(None, true));
+
+        let command = resolve_command(&config, &descriptors, &[], args, options, None, &ui)
+            .await
+            .expect("an offline run does not demand the registration inputs");
+        // only the required input without a default is needed by the online run
+        assert_eq!(command.invocation.env, vec!["ACME_OFFLINE_TEST_TOKEN"]);
+    }
+
+    #[tokio::test]
     async fn cloud_type_comes_from_the_flag_then_mapper_toml_then_descriptor() {
         let tmp = tempfile::tempdir().unwrap();
         let config_dir = camino::Utf8Path::from_path(tmp.path()).unwrap();

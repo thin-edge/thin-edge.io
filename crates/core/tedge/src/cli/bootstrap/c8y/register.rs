@@ -326,11 +326,14 @@ impl BootstrapCommand {
     async fn basic_auth_target(&self, config: &TEdgeConfig) -> anyhow::Result<BasicAuthTarget> {
         if let Some(name) = self.custom_mapper_name() {
             let mapper_toml = MapperToml::load_or_empty(&self.mapper_config_path(name)).await;
+            // a credentials_path set in the mapper.toml (e.g. by the package
+            // shipping the mapper) is honoured; the default is bootstrap's choice
+            let configured = mapper_toml.get_str(key::CREDENTIALS_PATH).is_some();
             return Ok(BasicAuthTarget {
-                credentials_path: instance_credentials_path(&self.mapper_dir(name)),
+                credentials_path: mapper_toml.credentials_path(),
                 configured_device_id: mapper_toml.device_id().map(str::to_owned),
                 http_host: self.named_instance_c8y_url(name).await.ok(),
-                persist_credentials_path: true,
+                persist_credentials_path: !configured,
             });
         }
         let c8y = self.c8y_config(config)?;
@@ -389,7 +392,10 @@ impl BootstrapCommand {
                 env::DEVICE_PASSWORD,
             )?;
             let credentials = DeviceCredentials { username, password };
-            let device_id = self.resolve_preregistered_device_id(&credentials)?;
+            let device_id = self.resolve_preregistered_device_id(
+                &credentials,
+                target.configured_device_id.as_deref(),
+            )?;
             match (&target.http_host, self.offline) {
                 (_, true) => self.detail("offline: skipping the credentials verification"),
                 (Some(host), false) => {
@@ -484,31 +490,23 @@ impl BootstrapCommand {
     }
 
     /// The MQTT client id must match the device the credentials belong to:
-    /// derived from the issued username's `device_<id>` convention
-    /// when no --device-id is given; a conflicting explicit id
+    /// see [`preregistered_device_id`]; a conflicting id
     /// is warned about (the cloud will refuse it)
     fn resolve_preregistered_device_id(
         &self,
         credentials: &DeviceCredentials,
+        configured_device_id: Option<&str>,
     ) -> anyhow::Result<String> {
-        let derived = device_id_from_device_username(&credentials.username);
-        let device_id = self
-            .device_id
-            .clone()
-            .or_else(|| derived.clone())
-            .ok_or_else(|| {
-                anyhow!(
-                    "Could not derive the device id from the username; \
-                     provide it with --device-id"
-                )
-            })?;
-        if let Some(derived) = derived {
-            if derived != device_id {
-                self.ui.line(&format!(
-                    "Warning: the credentials belong to \"{derived}\" but the \
-                     device id is \"{device_id}\"; the cloud will refuse the connection"
-                ));
-            }
+        let (device_id, conflict) = preregistered_device_id(
+            self.device_id.as_deref(),
+            configured_device_id,
+            &credentials.username,
+        )?;
+        if let Some(derived) = conflict {
+            self.ui.line(&format!(
+                "Warning: the credentials belong to \"{derived}\" but the \
+                 device id is \"{device_id}\"; the cloud will refuse the connection"
+            ));
         }
         Ok(device_id)
     }
@@ -539,6 +537,31 @@ impl BootstrapCommand {
     }
 }
 
+/// The device id to register pre-registered credentials under:
+/// the --device-id flag, else the id carried by the issued username's
+/// `device_<id>` convention, else the instance's configured device id.
+///
+/// Also returns the id the username carries when it conflicts with the chosen one
+fn preregistered_device_id(
+    flag: Option<&str>,
+    configured: Option<&str>,
+    username: &str,
+) -> anyhow::Result<(String, Option<String>)> {
+    let derived = device_id_from_device_username(username);
+    let device_id = flag
+        .map(str::to_owned)
+        .or_else(|| derived.clone())
+        .or_else(|| configured.map(str::to_owned))
+        .ok_or_else(|| {
+            anyhow!(
+                "Could not derive the device id from the username {username:?}, \
+                 and no device id is configured; provide it with --device-id"
+            )
+        })?;
+    let conflict = derived.filter(|derived| *derived != device_id);
+    Ok((device_id, conflict))
+}
+
 /// The device id carried inside an issued Cumulocity device username
 /// (`t<tenant-id>/device_<device-id>`), the platform's naming convention
 fn device_id_from_device_username(username: &str) -> Option<String> {
@@ -553,6 +576,34 @@ fn device_id_from_device_username(username: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cli::bootstrap::command::test_support::Fixture;
+    use crate::cli::bootstrap::mapper_toml::write_mapper_config;
+
+    #[tokio::test]
+    async fn a_custom_instance_keeps_a_credentials_path_set_in_its_mapper_toml() {
+        let fx = Fixture::new("").await;
+        let path = MapperToml::path_for(&fx.config_dir, "c8y-second");
+        write_mapper_config(
+            &path,
+            &[KeyValue::new(key::CREDENTIALS_PATH, "/etc/acme/creds.toml")],
+        )
+        .await
+        .unwrap();
+        let command = fx.command(Cloud::Custom("c8y-second".into()));
+
+        let target = command.basic_auth_target(&fx.config().await).await.unwrap();
+        assert_eq!(target.credentials_path, "/etc/acme/creds.toml");
+        assert!(!target.persist_credentials_path);
+
+        // without one, bootstrap picks (and persists) the instance default
+        let command = fx.command(Cloud::Custom("c8y-third".into()));
+        let target = command.basic_auth_target(&fx.config().await).await.unwrap();
+        assert_eq!(
+            target.credentials_path,
+            fx.config_dir.join("mappers/c8y-third/credentials.toml")
+        );
+        assert!(target.persist_credentials_path);
+    }
 
     #[test]
     fn device_id_follows_the_platform_username_convention() {
@@ -563,5 +614,27 @@ mod tests {
         assert_eq!(device_id_from_device_username("t1234/device_"), None);
         assert_eq!(device_id_from_device_username("t1234/admin"), None);
         assert_eq!(device_id_from_device_username("device_demo01"), None);
+    }
+
+    #[test]
+    fn preregistered_device_id_prefers_the_flag_then_the_username_then_the_config() {
+        let id = |flag, configured, username| {
+            preregistered_device_id(flag, configured, username).unwrap()
+        };
+        assert_eq!(
+            id(Some("flag01"), Some("cfg01"), "t1/device_user01"),
+            ("flag01".to_owned(), Some("user01".to_owned()))
+        );
+        assert_eq!(
+            id(None, Some("cfg01"), "t1/device_user01"),
+            ("user01".to_owned(), None)
+        );
+        // a username without the device_<id> convention falls back to the config
+        assert_eq!(
+            id(None, Some("cfg01"), "t1/someuser"),
+            ("cfg01".to_owned(), None)
+        );
+        let err = preregistered_device_id(None, None, "t1/someuser").unwrap_err();
+        assert!(err.to_string().contains("--device-id"), "{err}");
     }
 }

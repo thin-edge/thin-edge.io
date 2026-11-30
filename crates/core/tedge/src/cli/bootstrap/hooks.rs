@@ -267,7 +267,9 @@ async fn stream_output(
                 status = Some(exited?);
                 grace.as_mut().reset(tokio::time::Instant::now() + OUTPUT_GRACE);
             }
-            _ = &mut grace, if status.is_some() => {
+            // only while a pipe is still open: once both are closed,
+            // the `else` arm ends the loop without waiting
+            _ = &mut grace, if status.is_some() && (stdout.is_some() || stderr.is_some()) => {
                 ui.debug("hook output left open by a background process, no longer read");
                 break;
             }
@@ -431,6 +433,54 @@ mod tests {
             ui,
             dry_run: false,
         }
+    }
+
+    #[tokio::test]
+    async fn a_hook_that_exits_and_closes_its_output_is_not_held_for_the_grace_period() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = Utf8Path::from_path(tmp.path()).unwrap();
+        let hook = write_hook(dir, "10_quick", "echo done");
+        let ui = test_ui(dir);
+        let mut child = tokio::process::Command::new(hook.as_std_path())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+
+        let started = std::time::Instant::now();
+        let (status, _) = stream_output(&mut child, &ui).await.unwrap();
+        assert!(status.success());
+        // the grace timer never fired: it would have logged, and held the
+        // run for the whole grace period after the hook exited
+        let log = std::fs::read_to_string(log_path(dir)).unwrap();
+        assert!(!log.contains("left open by a background process"), "{log}");
+        assert!(
+            started.elapsed() < OUTPUT_GRACE,
+            "took {:?}",
+            started.elapsed()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_background_process_holding_the_output_does_not_stall_the_hook() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = Utf8Path::from_path(tmp.path()).unwrap();
+        let hook = write_hook(dir, "10_detach", "sleep 30 &\necho done");
+        let ui = test_ui(dir);
+        let mut child = tokio::process::Command::new(hook.as_std_path())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+
+        let started = std::time::Instant::now();
+        let (status, _) = stream_output(&mut child, &ui).await.unwrap();
+        assert!(status.success());
+        assert!(
+            started.elapsed() < OUTPUT_GRACE * 5,
+            "took {:?}",
+            started.elapsed()
+        );
     }
 
     #[tokio::test]

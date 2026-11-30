@@ -109,6 +109,8 @@ impl Command for ConnectCommand {
             if self.is_test_connection {
                 return match wait_for_custom_mapper_health(&tedge_config, name).await {
                     Ok(()) => Ok(()),
+                    // The check never started: reported like any other error
+                    Err(CustomMapperCheckError::Setup(err)) => Err(err.into()),
                     // The spinner has already reported the failure;
                     // exit with the code documenting which check failed
                     Err(err) => std::process::exit(err.exit_code()),
@@ -576,18 +578,16 @@ impl ConnectCommand {
     }
 }
 
-/// Check health of a custom mapper (and its bridge, if one is configured).
-///
-/// Subscribes to the mapper and bridge health topics on the local MQTT broker
-/// and waits up to [`RESPONSE_TIMEOUT`] for each to report `"up"`. The bridge
-/// phase is skipped entirely when the mapper's `bridge/` directory does not
-/// exist, because a flows-only mapper never publishes bridge health.
 /// How the custom mapper connection check failed.
 ///
-/// `tedge connect <name> --test` maps these to its documented exit codes;
+/// `tedge connect <name> --test` maps the check failures to its exit codes;
 /// other callers (e.g. `tedge bootstrap`) can retry instead
 #[derive(thiserror::Error, Debug)]
 pub(crate) enum CustomMapperCheckError {
+    /// The check could not start (MQTT client configuration or subscription),
+    /// so no spinner has reported it yet
+    #[error(transparent)]
+    Setup(Fancy<ConnectError>),
     #[error(transparent)]
     Mapper(Fancy<ConnectError>),
     #[error(transparent)]
@@ -595,14 +595,22 @@ pub(crate) enum CustomMapperCheckError {
 }
 
 impl CustomMapperCheckError {
-    pub fn exit_code(&self) -> i32 {
+    /// The exit code of `tedge connect <name> --test` for this failure
+    pub(crate) fn exit_code(&self) -> i32 {
         match self {
+            Self::Setup(_) => 1,
             Self::Mapper(_) => 2,
             Self::Bridge(_) => 3,
         }
     }
 }
 
+/// Check health of a custom mapper (and its bridge, if one is configured).
+///
+/// Subscribes to the mapper and bridge health topics on the local MQTT broker
+/// and waits up to [`RESPONSE_TIMEOUT`] for each to report `"up"`. The bridge
+/// phase is skipped entirely when the mapper's `bridge/` directory does not
+/// exist, because a flows-only mapper never publishes bridge health.
 pub(crate) async fn wait_for_custom_mapper_health(
     tedge_config: &TEdgeConfig,
     mapper_name: &str,
@@ -625,14 +633,14 @@ pub(crate) async fn wait_for_custom_mapper_health(
 
     const CLIENT_ID: &str = "check_connection_custom_mapper";
 
-    let mapper_err = |e: ConnectError| CustomMapperCheckError::Mapper(e.into());
+    let setup_err = |e: ConnectError| CustomMapperCheckError::Setup(e.into());
 
     let mut mqtt_options = tedge_config
         .mqtt_config()
-        .map_err(|e| mapper_err(e.into()))?
+        .map_err(|e| setup_err(e.into()))?
         .with_session_prefix(CLIENT_ID)
         .rumqttc_options()
-        .map_err(|e| mapper_err(e.into()))?;
+        .map_err(|e| setup_err(e.into()))?;
     mqtt_options.set_keep_alive(RESPONSE_TIMEOUT);
 
     let (client, mut event_loop) = rumqttc::AsyncClient::new(mqtt_options, 10);
@@ -640,12 +648,12 @@ pub(crate) async fn wait_for_custom_mapper_health(
     client
         .subscribe(&mapper_health, rumqttc::QoS::AtLeastOnce)
         .await
-        .map_err(|e| mapper_err(e.into()))?;
+        .map_err(|e| setup_err(e.into()))?;
     if has_bridge {
         client
             .subscribe(&bridge_health, rumqttc::QoS::AtLeastOnce)
             .await
-            .map_err(|e| mapper_err(e.into()))?;
+            .map_err(|e| setup_err(e.into()))?;
     }
 
     // Poll the MQTT event loop, tracking the health of each service separately.
@@ -2044,6 +2052,25 @@ Each cloud profile requires either a unique URL or unique device ID, so it corre
                 )
                 .await
                 .unwrap();
+        }
+
+        #[tokio::test]
+        async fn an_unusable_mqtt_client_config_is_a_setup_error() {
+            let ttd = TempTedgeDir::new();
+            let config = TEdgeConfig::load_toml_str_with_root_dir(
+                ttd.path(),
+                "mqtt.client.auth.ca_file = \"/nonexistent/ca.pem\"",
+            );
+
+            let err = wait_for_custom_mapper_health(&config, "mytest")
+                .await
+                .expect_err("the MQTT client config cannot be built");
+
+            assert!(
+                matches!(err, super::super::CustomMapperCheckError::Setup(_)),
+                "{err:?}"
+            );
+            assert_eq!(err.exit_code(), 1);
         }
 
         fn config_pointing_at_broker(port: u16, ttd: &TempTedgeDir) -> TEdgeConfig {

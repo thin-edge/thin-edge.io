@@ -10,6 +10,7 @@
 use super::BootstrapCommand;
 use crate::cli::bootstrap::mapper_toml::instance_cert_dir;
 use crate::cli::bootstrap::mapper_toml::MapperToml;
+use crate::cli::bootstrap::resolve::RegistrationMethod;
 use crate::cli::bootstrap::settings::key;
 use crate::cli::common::custom_mapper_service_name;
 use crate::cli::common::is_builtin_cloud;
@@ -60,6 +61,8 @@ impl BootstrapCommand {
     /// Instance-scoped artifacts are removed unconditionally;
     /// the default instance's certificate is the shared device certificate,
     /// removed with a warning since other cloud connections may use it.
+    /// The `basic-preregistered` method only replaces the credentials,
+    /// so it leaves the device certificate and key alone.
     pub(super) async fn remove_registration_artifacts(
         &self,
         config: &TEdgeConfig,
@@ -79,6 +82,12 @@ impl BootstrapCommand {
                 self.remove(&mapper_toml.credentials_path()).await?;
                 self.remove(&instance_cert_dir(&self.mapper_dir(name)))
                     .await?;
+            }
+            None if matches!(self.register, RegistrationMethod::BasicPreregistered) => {
+                let c8y_config = self.c8y_config(config)?;
+                let credentials: Utf8PathBuf =
+                    c8y_config.cloud_specific.credentials_path.clone().into();
+                self.remove(&credentials).await?;
             }
             None => {
                 let cert_path: Utf8PathBuf = config
@@ -361,5 +370,34 @@ url = "prod.example.com"
             *fx.services.calls.lock().unwrap(),
             vec!["stop tedge-mapper-acme", "disable tedge-mapper-acme"]
         );
+    }
+
+    #[tokio::test]
+    async fn re_registering_preregistered_credentials_keeps_the_shared_certificate() {
+        let fx = Fixture::new("").await;
+        let mut command = fx.command(Cloud::c8y(None));
+        command.re_register = true;
+        command.register = RegistrationMethod::BasicPreregistered;
+        let config = fx.config().await;
+        let credentials: Utf8PathBuf = command
+            .c8y_config(&config)
+            .unwrap()
+            .cloud_specific
+            .credentials_path
+            .clone()
+            .into();
+        let shared_cert: Utf8PathBuf = config.device_cert_path(None::<&Cloud>).unwrap().into();
+        let shared_key: Utf8PathBuf = config.device_key_path(None::<&Cloud>).unwrap().into();
+        touch(&credentials);
+        touch(&shared_cert);
+        touch(&shared_key);
+
+        command
+            .remove_registration_artifacts(&config)
+            .await
+            .unwrap();
+        assert!(!credentials.exists());
+        assert!(shared_cert.exists());
+        assert!(shared_key.exists());
     }
 }
