@@ -234,7 +234,7 @@ async fn c8y_mapper_alarm_is_persisted_to_internal_topic() {
 #[case::child_device_service(
     &[
         ("te/device/external_sensor//", r#"{"@type": "child-device"}"#),
-        ("te/device/external_sensor/service/service_child", r#"{"@type": "child-device"}"#),
+        ("te/device/external_sensor/service/service_child", r#"{"@type": "service"}"#),
     ],
     "te/device/external_sensor/service/service_child/e/custom_event",
     "test-device:device:external_sensor:service:service_child"
