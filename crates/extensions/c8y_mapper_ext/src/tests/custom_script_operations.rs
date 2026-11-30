@@ -107,7 +107,7 @@ async fn custom_operation_runs_its_script(
 
     assert_received_contains_str(&mut mqtt, [("c8y/s/us", "501,c8y_Command")]).await;
     assert_received_contains_str(&mut mqtt, [("c8y/s/us", expected_result)]).await;
-    assert_command_exec_log_content(&mapper, expected_log);
+    wait_for_command_log(&mapper, expected_log).await;
 }
 
 #[tokio::test]
@@ -435,21 +435,6 @@ async fn json_custom_operation_skip_status_update() {
 
     // No MQTT message should be sent related to the operation
     assert_received_not_contains_str(&mut mqtt, [("c8y/s/us", "1234")]).await;
-}
-
-pub(super) fn assert_command_exec_log_content(cfg_dir: &TempTedgeDir, expected_contents: &str) {
-    let paths = fs::read_dir(cfg_dir.path().join("agent")).unwrap();
-    for path in paths {
-        let mut file =
-            File::open(path.unwrap().path()).expect("Unable to open the command exec log file");
-        let mut contents = String::new();
-        file.read_to_string(&mut contents)
-            .expect("Unable to read the file");
-        assert!(
-            contents.contains(expected_contents),
-            "command exec log did not contain expected content.\n--- expected ---\n{expected_contents}\n--- actual ---\n{contents}"
-        );
-    }
 }
 
 pub(super) fn create_custom_op_file(

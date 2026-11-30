@@ -24,8 +24,6 @@ use camino::Utf8Path;
 use serde_json::json;
 use std::collections::HashMap;
 use std::fs;
-use std::fs::File;
-use std::io::Read;
 use std::sync::Arc;
 use std::time::Duration;
 use tedge_actors::futures::channel::mpsc;
@@ -345,7 +343,6 @@ pub(crate) fn test_mapper_config(tmp_dir: &TempTedgeDir) -> C8yMapperConfig {
     topics.remove_overlapping_patterns();
 
     let root_dir = TedgePaths::from_root_with_defaults(tmp_dir.path(), "", "");
-    let _agent_log_dir = tmp_dir.dir("agent");
 
     C8yMapperConfig::new(
         root_dir.clone().into(),
