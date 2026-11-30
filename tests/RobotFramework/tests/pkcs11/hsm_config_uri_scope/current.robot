@@ -77,3 +77,6 @@ change-pin refuses to change the PIN when the configured URI selects a key
 
 change-pin changes the PIN of the token selected by the configured URI
     Change the PIN of the token selected by the configured URI
+
+change-pin refuses to change the PIN of a token excluded by the configured URI selected by slot id
+    Change the PIN of a token excluded by the configured URI by slot id

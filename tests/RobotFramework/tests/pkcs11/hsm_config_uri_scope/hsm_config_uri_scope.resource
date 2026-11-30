@@ -182,3 +182,14 @@ Change the PIN of the token selected by the configured URI
     Set tedge-p11-server Uri    pkcs11:token=token2
     Execute Command    cmd=tedge hsm change-pin --current-pin 123456 --new-pin 654321 "pkcs11:token=token2"
     List all keys on token    token2    pin=654321
+
+Change the PIN of a token excluded by the configured URI by slot id
+    ${slot}=    Execute Command
+    ...    cmd=tedge hsm list-tokens | grep -B1 -E 'Label: +token1$' | head -1 | awk '{print $2}'
+    ...    strip=True
+    Set tedge-p11-server Uri    pkcs11:token=token2
+    Execute Command
+    ...    cmd=tedge hsm change-pin --current-pin 123456 --new-pin 654321 "pkcs11:slot-id=${slot}"
+    ...    exp_exit_code=!0
+    List all keys on token    token2    pin=123456
+    List all keys on token    token1    pin=123456

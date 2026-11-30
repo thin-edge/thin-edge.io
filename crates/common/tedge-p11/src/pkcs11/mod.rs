@@ -368,11 +368,9 @@ impl TedgeP11Service for Cryptoki {
 
     #[instrument(skip_all)]
     fn change_pin(&self, request: ChangePinRequest) -> anyhow::Result<ChangePinResponse> {
-        // Identify the token by its stable URI attributes (token label / serial) rather than a
-        // library-defined slot index, which can be reordered between calls.
+        // The token is selected by all attributes of the URI, the same way as in `open_session`,
+        // so a `slot-id` that conflicts with the configured token label doesn't match any token.
         let uri_attributes = self.request_uri(request.uri.as_deref(), ConfigUriScope::Restrict)?;
-        let wanted_label = uri_attributes.token.as_ref();
-        let wanted_serial = uri_attributes.serial.as_ref();
 
         // Refresh the slot list so a recently attached/initialized token is visible.
         let _ = self.reinit();
@@ -393,8 +391,7 @@ impl TedgeP11Service for Cryptoki {
                 let Ok(info) = context.get_token_info(*slot) else {
                     return false;
                 };
-                wanted_label.is_none_or(|l| info.label() == l)
-                    && wanted_serial.is_none_or(|s| info.serial_number() == s)
+                token_matches_uri(&uri_attributes, *slot, &info)
             })
             .collect();
 
