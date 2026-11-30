@@ -45,8 +45,6 @@ List all keys on token
     ${stdout}=    Execute Command    cmd=tedge hsm list-keys --pin ${pin} "pkcs11:token=${token}"
     RETURN    ${stdout}
 
-# not broken
-# TODO: should CLI filter and show how many where hidden, like list-keys?
 List tokens ignoring the configured URI
     Set tedge-p11-server Uri    pkcs11:token=token2
     ${stdout}=    Execute Command    cmd=tedge hsm list-tokens
