@@ -128,8 +128,21 @@ pub async fn resolve_command(
         });
     let c8y_semantics = own_key == c8y::CLOUD || cloud_type.as_deref() == Some(c8y::CLOUD);
 
+    // Without --register, a Cumulocity instance already switched to
+    // basic auth keeps using its pre-registered credentials, so a plain
+    // re-run (or --re-register) does not fall back to the default
+    // certificate method
+    let register_name = match &args.register {
+        Some(name) => Some(name.clone()),
+        None if c8y_semantics
+            && configured_auth_method(config, &cloud).await.as_deref() == Some("basic") =>
+        {
+            Some(c8y::method::BASIC_PREREGISTERED.to_owned())
+        }
+        None => None,
+    };
     let register =
-        resolve_register_method(c8y_semantics, &cloud, descriptor, args.register.as_deref())?;
+        resolve_register_method(c8y_semantics, &cloud, descriptor, register_name.as_deref())?;
 
     // A URL the cloud descriptor declares without a prompt applies
     // when none was given explicitly (--url always wins)
@@ -156,8 +169,7 @@ pub async fn resolve_command(
         _ => OneTimePassword::None,
     };
 
-    let chosen_method = args
-        .register
+    let chosen_method = register_name
         .as_deref()
         .or(default_method_name(descriptor))
         .and_then(|name| descriptor.and_then(|d| d.method(name)));
@@ -395,6 +407,23 @@ pub async fn configured_url(config: &TEdgeConfig, cloud: &Cloud) -> Option<Strin
     }
 }
 
+/// The auth method already configured for an instance:
+/// in its mapper.toml for a custom-named instance, else in the tedge config
+async fn configured_auth_method(config: &TEdgeConfig, cloud: &Cloud) -> Option<String> {
+    match cloud {
+        Cloud::Custom(name) => {
+            MapperToml::load_or_empty(&MapperToml::path_for(config.root_dir(), name))
+                .await
+                .get_str(key::AUTH_METHOD)
+                .map(str::to_owned)
+        }
+        _ => super::command::read_config_string(
+            config,
+            &format!("{}.{}", cloud.config_prefix(), key::AUTH_METHOD),
+        ),
+    }
+}
+
 fn default_method_name(descriptor: Option<&CloudDescriptor>) -> Option<&str> {
     descriptor
         .and_then(CloudDescriptor::default_method)
@@ -609,6 +638,59 @@ register = [
         let mut settings = vec![KeyValue::new("c8y.mqtt_service.enabled", "true")];
         retarget_settings(&mut settings, "c8y", "c8y-second");
         assert_eq!(settings[0].key, "c8y-second.mqtt_service.enabled");
+    }
+
+    #[tokio::test]
+    async fn a_c8y_instance_on_basic_auth_defaults_to_its_preregistered_credentials() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config_dir = camino::Utf8Path::from_path(tmp.path()).unwrap();
+        let config = TEdgeConfig::load_toml_str_with_root_dir(
+            config_dir,
+            "[c8y]\nurl = \"example.cumulocity.com\"\nauth_method = \"basic\"\n",
+        );
+        let descriptors = crate::cli::bootstrap::descriptor::builtin_descriptors();
+        let args = |register: Option<&str>| EffectiveArgs {
+            cloud_name: "c8y".into(),
+            profile: None,
+            cloud_type_flag: None,
+            url: None,
+            register: register.map(str::to_owned),
+            device_id: Some("demo01".into()),
+            settings: vec![],
+            hook_envs: vec![
+                ("C8Y_DEVICE_USER".into(), "t1/device_demo01".into()),
+                ("C8Y_DEVICE_PASSWORD".into(), "secret".into()),
+            ],
+            replay_env: vec![],
+            re_register: false,
+            clean: false,
+            from_wizard: false,
+        };
+        let options = RunOptions {
+            offline: true,
+            dry_run: true,
+            connect_timeout: None,
+        };
+        let ui = Arc::new(Ui::new(None, true));
+
+        let command = resolve_command(&config, &descriptors, &[], args(None), options, None, &ui)
+            .await
+            .unwrap();
+        assert_eq!(command.register, RegistrationMethod::BasicPreregistered);
+
+        // an explicit method still wins, e.g. to switch to a certificate
+        let command = resolve_command(
+            &config,
+            &descriptors,
+            &[],
+            args(Some("c8y-ca")),
+            options,
+            None,
+            &ui,
+        )
+        .await
+        .unwrap();
+        assert_eq!(command.register, RegistrationMethod::C8yCa);
     }
 
     #[tokio::test]

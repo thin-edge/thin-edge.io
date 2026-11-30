@@ -71,29 +71,57 @@ impl BootstrapCommand {
         // configuration, and the staged services need it.
         // The basic-preregistered method handles offline itself (its auth
         // switch and credentials path are local configuration too)
+        // A certificate method on an instance switched to basic auth
+        // (e.g. by an earlier basic-preregistered run) switches it back:
+        // the auth method is local configuration, so this applies offline too
+        let auth_switch = self.certificate_auth_switch(&config);
         if self.offline && !matches!(self.register, RegistrationMethod::BasicPreregistered) {
             self.ui.line(
                 "offline: registration deferred - \
                  re-run this command once the device is online",
             );
+            let mut updates: Vec<KeyValue> = auth_switch.into_iter().collect();
             if let Some(device_id) = &self.device_id {
-                self.apply_instance_updates(&[KeyValue::new(key::DEVICE_ID, device_id)])
-                    .await?;
+                updates.push(KeyValue::new(key::DEVICE_ID, device_id));
+            }
+            if !updates.is_empty() {
+                self.apply_instance_updates(&updates).await?;
             }
             return Ok(());
         }
 
         match self.register {
             RegistrationMethod::C8yCa => match self.custom_mapper_name() {
-                Some(name) => self.register_c8y_ca_named(name, &config).await,
-                None => self.register_c8y_ca(config).await,
+                Some(name) => self.register_c8y_ca_named(name, &config).await?,
+                None => self.register_c8y_ca(config).await?,
             },
-            RegistrationMethod::SelfSigned => self.register_self_signed(config).await,
+            RegistrationMethod::SelfSigned => self.register_self_signed(config).await?,
             RegistrationMethod::BasicPreregistered => {
-                self.register_basic_preregistered(&config).await
+                return self.register_basic_preregistered(&config).await
             }
             RegistrationMethod::Hook { .. } => unreachable!("hook methods never reach here"),
         }
+        if let Some(update) = auth_switch {
+            self.apply_instance_updates(&[update]).await?;
+        }
+        Ok(())
+    }
+
+    /// The auth method update a certificate method makes on the default
+    /// instance or a profile that is configured for basic auth
+    /// (custom-named instances set their auth method themselves)
+    fn certificate_auth_switch(&self, config: &TEdgeConfig) -> Option<KeyValue> {
+        if self.custom_mapper_name().is_some()
+            || !matches!(
+                self.register,
+                RegistrationMethod::C8yCa | RegistrationMethod::SelfSigned
+            )
+        {
+            return None;
+        }
+        let auth_method = self.read_instance_setting(config, key::AUTH_METHOD)?;
+        (auth_method == AuthMethod::Basic.to_string())
+            .then(|| KeyValue::new(key::AUTH_METHOD, AuthMethod::Certificate.to_string()))
     }
 
     /// The device certificate of a built-in cloud instance.
@@ -588,6 +616,32 @@ mod tests {
     use super::*;
     use crate::cli::bootstrap::command::test_support::Fixture;
     use crate::cli::bootstrap::mapper_toml::write_mapper_config;
+
+    #[tokio::test]
+    async fn a_certificate_method_switches_a_basic_auth_instance_back_to_certificates() {
+        let fx = Fixture::new("[c8y]\nurl = \"example.cumulocity.com\"\nauth_method = \"basic\"\n")
+            .await;
+        let mut command = fx.command(Cloud::c8y(None));
+        command.register = RegistrationMethod::C8yCa;
+        // offline: the switch is local configuration, no cloud exchange needed
+        command.offline = true;
+
+        command.register_builtin(fx.config().await).await.unwrap();
+        let config = fx.config().await;
+        assert_eq!(
+            crate::cli::bootstrap::command::read_config_string(&config, "c8y.auth_method")
+                .as_deref(),
+            Some("certificate")
+        );
+
+        // the pre-registered method leaves basic auth alone
+        let basic = Fixture::new("[c8y]\nauth_method = \"basic\"\n").await;
+        let mut command = basic.command(Cloud::c8y(None));
+        command.register = RegistrationMethod::BasicPreregistered;
+        assert!(command
+            .certificate_auth_switch(&basic.config().await)
+            .is_none());
+    }
 
     #[tokio::test]
     async fn a_custom_instance_keeps_a_credentials_path_set_in_its_mapper_toml() {

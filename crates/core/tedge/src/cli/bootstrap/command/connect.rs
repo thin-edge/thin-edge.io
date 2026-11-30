@@ -93,11 +93,7 @@ impl BootstrapCommand {
         let config = self.load_config().await?;
         // The composed reconnect prints a dozen lines of its own;
         // capture them, summarize on success, dump in full on failure
-        let log_path = std::env::temp_dir().join(format!(
-            "tedge-bootstrap-connect-{}.log",
-            std::process::id()
-        ));
-        let captured = match CapturedOutput::to_file(&log_path) {
+        let (captured, log_path) = match CapturedOutput::to_temp_file() {
             Ok(captured) => captured,
             // capturing is best-effort: fall back to the full stream
             Err(_) => return reconnect.execute(config).await,
@@ -217,15 +213,33 @@ struct CapturedOutput {
 }
 
 impl CapturedOutput {
-    fn to_file(path: &std::path::Path) -> anyhow::Result<Self> {
+    /// Capture into a new file in the temp directory, returned with its path
+    fn to_temp_file() -> anyhow::Result<(Self, std::path::PathBuf)> {
+        let temp_dir = std::env::temp_dir();
+        let mut attempt = 0;
+        loop {
+            let path = temp_dir.join(format!(
+                "tedge-bootstrap-connect-{}-{:08x}.log",
+                std::process::id(),
+                rand::random::<u32>()
+            ));
+            match Self::to_new_file(&path) {
+                Ok(captured) => return Ok((captured, path)),
+                Err(err) if attempt < 3 && is_already_exists(&err) => attempt += 1,
+                Err(err) => return Err(err),
+            }
+        }
+    }
+
+    fn to_new_file(path: &std::path::Path) -> anyhow::Result<Self> {
         use std::io::Write;
         use std::os::unix::fs::OpenOptionsExt;
-        // private to the user running bootstrap: the file lives in a
-        // shared temp directory
+        // The temp directory is shared: create_new (O_EXCL) never reuses
+        // an existing file nor follows a link planted at the path,
+        // and the file is private to the user running bootstrap
         let file = std::fs::OpenOptions::new()
             .write(true)
-            .create(true)
-            .truncate(true)
+            .create_new(true)
             .mode(0o600)
             .open(path)?;
         std::io::stdout().flush().ok();
@@ -241,6 +255,11 @@ impl CapturedOutput {
     }
 }
 
+fn is_already_exists(err: &anyhow::Error) -> bool {
+    err.downcast_ref::<std::io::Error>()
+        .is_some_and(|err| err.kind() == std::io::ErrorKind::AlreadyExists)
+}
+
 impl Drop for CapturedOutput {
     fn drop(&mut self) {
         use std::io::Write;
@@ -248,5 +267,26 @@ impl Drop for CapturedOutput {
         std::io::stderr().flush().ok();
         let _ = nix::unistd::dup2_stdout(&self.saved_stdout);
         let _ = nix::unistd::dup2_stderr(&self.saved_stderr);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_capture_file_never_reuses_a_planted_file_or_link() {
+        let tmp = tempfile::tempdir().unwrap();
+        let target = tmp.path().join("root-owned");
+        std::fs::write(&target, "keep me").unwrap();
+        let planted = tmp.path().join("capture.log");
+        std::os::unix::fs::symlink(&target, &planted).unwrap();
+
+        // fails before redirecting anything
+        let err = CapturedOutput::to_new_file(&planted)
+            .err()
+            .expect("an existing path is refused");
+        assert!(is_already_exists(&err), "{err}");
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "keep me");
     }
 }

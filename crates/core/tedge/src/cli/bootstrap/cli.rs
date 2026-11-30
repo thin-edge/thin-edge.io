@@ -160,8 +160,9 @@ pub struct TEdgeBootstrapCli {
     /// (for the default instance this is the shared device certificate
     /// and private key, removed with a warning as other cloud
     /// connections may use them).
-    /// With --register basic-preregistered only the credentials file
-    /// is removed: the device certificate and key are kept.
+    /// With --register basic-preregistered, the default instance and
+    /// profiles only remove the credentials file: the shared device
+    /// certificate and key are kept.
     /// Hooks receive --re-register so they can re-register too
     #[clap(long = "re-register")]
     re_register: bool,
