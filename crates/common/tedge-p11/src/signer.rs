@@ -6,6 +6,7 @@ use rustls::sign::SigningKey;
 use tracing::error;
 use tracing::instrument;
 
+use crate::pkcs11::ConfigUriScope;
 use crate::pkcs11::Cryptoki;
 use crate::pkcs11::Pkcs11Signer;
 use crate::pkcs11::SessionParams;
@@ -58,7 +59,7 @@ pub fn signing_key(config: CryptokiConfig) -> anyhow::Result<Arc<dyn TedgeP11Sig
                     .signing_key_retry(SessionParams {
                         uri,
                         pin,
-                        strict: false,
+                        scope: ConfigUriScope::Override,
                     })
                     .context("failed to create a TLS signer using PKCS#11 device")?,
             )

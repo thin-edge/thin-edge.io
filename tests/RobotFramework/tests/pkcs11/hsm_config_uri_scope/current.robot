@@ -30,8 +30,11 @@ list-tokens lists tokens excluded by the configured URI
 init initializes a token excluded by the configured URI
     Initialize a token ignoring the configured URI
 
-list-keys does not list keys from a token excluded by the configured URI
+list-keys with the URI argument lists only keys matching request URI
     List keys from a token excluded by the configured URI
+
+list-keys without the URI argument lists keys matching configured URI
+    List keys without a URI when the configured URI selects a key
 
 list-keys lists keys of the token selected by slot id
     List keys by slot id

@@ -58,13 +58,22 @@ Initialize a token ignoring the configured URI
 
 List keys from a token excluded by the configured URI
     Set tedge-p11-server Uri    pkcs11:token=token2
-    ${stderr}=    Execute Command
+    ${stdout}    ${stderr}=    Execute Command
     ...    cmd=tedge hsm list-keys "pkcs11:token=token1"
-    ...    stdout=False
+    ...    stdout=True
     ...    stderr=True
-    ...    strip=True
-    Should Contain    ${stderr}    No keys were found on the token
-    Should Contain    ${stderr}    2 results were not shown
+    Should Contain    ${stdout}    Label: token1-key
+    Should Not Contain    ${stdout}    Label: token2-key
+    Should Not Contain    ${stderr}    Note:
+
+List keys without a URI when the configured URI selects a key
+    Execute Command
+    ...    cmd=tedge hsm create-key --type ecdsa --label token2-other-key "pkcs11:token=token2"
+    Execute Command    cmd=tedge config unset device.key_uri
+    Set tedge-p11-server Uri    pkcs11:token=token2;object=token2-key
+    ${stdout}    ${stderr}=    Execute Command    cmd=tedge hsm list-keys    stdout=True    stderr=True
+    Should Contain    ${stdout}    Label: token2-key
+    Should Contain    ${stdout}    Label: token2-other-key
 
 List keys by slot id
     ${slot}=    Execute Command
