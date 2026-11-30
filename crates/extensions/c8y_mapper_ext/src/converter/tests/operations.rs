@@ -349,6 +349,70 @@ fn restart_command() -> MqttMessage {
     .with_retain()
 }
 
+#[tokio::test]
+async fn custom_command_capability_is_declared_as_the_c8y_operation_of_its_template() {
+    let tmp_dir = TempTedgeDir::new();
+    tmp_dir
+        .dir("operations")
+        .dir("c8y")
+        .file("c8y_Operation.template")
+        .with_raw_content(
+            r#"[exec]
+            on_fragment = "c8y_Operation"
+
+            [exec.workflow]
+            operation = "my_operation"
+            "#,
+        );
+
+    let config = c8y_converter_config(&tmp_dir);
+
+    let (mut converter, _http_proxy) = create_c8y_converter_from_config(config);
+
+    // main device command
+    let main_device = EntityTopicId::default_main_device();
+
+    let operation_topic = converter.mqtt_schema.topic_for(
+        &main_device,
+        &Channel::CommandMetadata {
+            operation: OperationType::Custom("my_operation".to_string()),
+        },
+    );
+    let operation_msg = MqttMessage::new(&operation_topic, "{}");
+
+    let msgs = converter.convert(&operation_msg).await;
+    assert_messages_matching(&msgs, [("c8y/s/us", "114,c8y_Operation".into())]);
+
+    // child device command
+    let reg_message = MqttMessage::new(
+        &Topic::new_unchecked("te/device/child0//"),
+        json!({
+            "@type": "child-device",
+            "@id": "child0",
+            "name": "child0",
+            "@parent": "device/main//",
+        })
+        .to_string(),
+    );
+
+    converter
+        .process_entity_metadata_message(&reg_message)
+        .await
+        .unwrap();
+
+    let child_device = EntityTopicId::default_child_device("child0").unwrap();
+    let operation_topic = converter.mqtt_schema.topic_for(
+        &child_device,
+        &Channel::CommandMetadata {
+            operation: OperationType::Custom("my_operation".to_string()),
+        },
+    );
+    let operation_msg = MqttMessage::new(&operation_topic, "{}");
+
+    let msgs = converter.convert(&operation_msg).await;
+    assert_messages_matching(&msgs, [("c8y/s/us/child0", "114,c8y_Operation".into())]);
+}
+
 /// A converter supporting the `my_op` custom operation, received on `my/custom/topic`
 fn create_converter_with_custom_operation(
     tmp_dir: &TempTedgeDir,

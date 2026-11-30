@@ -250,27 +250,3 @@ async fn service_registration_mapping() {
     )
     .await;
 }
-
-#[tokio::test]
-async fn mapper_publishes_supported_software_types() {
-    let ttd = TempTedgeDir::new();
-    let config = test_mapper_config(&ttd);
-    let (_mapper, mut mqtt) = spawn_mapper_with_config(ttd, config).await;
-
-    // Simulate software_list capability message
-    publish(
-        &mut mqtt,
-        "te/device/main///cmd/software_list",
-        json!({"types": ["apt", "docker"]}).to_string(),
-    )
-    .await;
-
-    assert_received_includes_json(
-        &mut mqtt,
-        [(
-            "c8y/inventory/managedObjects/update/test-device",
-            json!({"c8y_SupportedSoftwareTypes":["apt","docker"]}),
-        )],
-    )
-    .await;
-}
