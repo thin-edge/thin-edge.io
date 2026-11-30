@@ -63,6 +63,18 @@ Child device firmware update with cache
     Validate Cumulocity operation status and MO
     Validate if file is not newly downloaded
 
+Child device firmware update when the File Transfer Service uses HTTPS
+    Enable HTTPS on the File Transfer Service
+    Child device delete firmware file
+    ${OPERATION_FILTER_DATE_FROM}=    ThinEdgeIO.Get Unix Timestamp
+    Create c8y_Firmware operation
+    Validate firmware update request    ${OPERATION_FILTER_DATE_FROM}    scheme=https
+    # curl runs without -L: the URL must work without a redirect
+    Child device response on update request    curl_options=--cacert /etc/tedge/tedge-http.crt
+    Child device should have the firmware file
+    Validate Cumulocity operation status and MO
+    [Teardown]    Run Keywords    Get Logs    name=${PARENT_SN}    AND    Disable HTTPS on the File Transfer Service
+
 
 *** Keywords ***
 Delete child related content
@@ -129,27 +141,35 @@ Validate if file is not newly downloaded
     Should Be Equal    ${file_creation_time}    ${file_creation_time_new}
 
 Validate firmware update request
-    [Arguments]    ${operation_filter_date_from}
+    [Arguments]    ${operation_filter_date_from}    ${scheme}=http
     Set Device Context    ${PARENT_SN}
+    # Wait for the first request, as a resend with a higher attempt can be published before it
+    ThinEdgeIO.Should Have MQTT Messages
+    ...    topic=tedge/${CHILD_SN}/commands/req/firmware_update
+    ...    date_from=${operation_filter_date_from}
+    ...    message_pattern="attempt":\\s*1\\b
     ${listen}=    ThinEdgeIO.Should Have MQTT Messages
     ...    topic=tedge/${CHILD_SN}/commands/req/firmware_update
     ...    date_from=${operation_filter_date_from}
 
-    # Use last match in case the previous operation is also included in the matching messages
-    ${message}=    JSONLibrary.Convert String To Json    ${listen[-1]}
+    # When Cumulocity delivers the operation twice, the plugin resends the same request with a higher attempt.
+    # A request with another id means that the plugin started a second operation.
+    ${requests}=    Evaluate    [json.loads(message) for message in $listen]    modules=json
+    ${ids}=    Evaluate    sorted({request["id"] for request in $requests})
+    Length Should Be    ${ids}    1    msg=Expected a single firmware update request, got ids: ${ids}
+    ${message}=    Evaluate    next(request for request in $requests if request["attempt"] == 1)
 
     Should Not Be Empty    ${message["id"]}
-    Should Be Equal    ${message["attempt"]}    ${1}
     Should Be Equal    ${message["name"]}    firmware1
     Should Be Equal    ${message["version"]}    1.0
     Should Be Equal    ${message["sha256"]}    4b0126519dfc1a3023851bfcc5b312b20fc80452256f7f40a5d8722765500ba9
     Should Match Regexp
     ...    ${message["url"]}
-    ...    ^http://${PARENT_IP}:${HTTP_PORT}/te/v1/files/${CHILD_SN}/firmware_update/[0-9A-Za-z]+$
+    ...    ^${scheme}://${PARENT_IP}:${HTTP_PORT}/te/v1/files/${CHILD_SN}/firmware_update/[0-9A-Za-z]+$
 
     ${cache_key}=    Get Regexp Matches
     ...    ${message["url"]}
-    ...    ^http://${PARENT_IP}:${HTTP_PORT}/te/v1/files/${CHILD_SN}/firmware_update/([0-9A-Za-z]+)$
+    ...    ^${scheme}://${PARENT_IP}:${HTTP_PORT}/te/v1/files/${CHILD_SN}/firmware_update/([0-9A-Za-z]+)$
     ...    1
 
     Set Suite Variable    $op_id    ${message["id"]}
@@ -157,12 +177,42 @@ Validate firmware update request
     Set Suite Variable    $cache_key    ${cache_key[0]}
 
 Child device response on update request
+    [Arguments]    ${curl_options}=${EMPTY}
     Set Device Context    ${CHILD_SN}
     Set Test Variable    $topic_res    tedge/${CHILD_SN}/commands/res/firmware_update
 
     Execute Command    mosquitto_pub -h ${PARENT_IP} -t ${topic_res} -m '{"id":"${op_id}", "status":"executing"}'
-    Execute Command    curl ${file_transfer_url} --output firmware1
+    Execute Command    curl ${curl_options} ${file_transfer_url} --output firmware1
     Execute Command    mosquitto_pub -h ${PARENT_IP} -t ${topic_res} -m '{"id":"${op_id}", "status":"successful"}'
+
+Child device should have the firmware file
+    Set Device Context    ${CHILD_SN}
+    ${checksum}=    Execute Command    sha256sum firmware1 | cut -d' ' -f1    strip=${True}
+    Should Be Equal    ${checksum}    4b0126519dfc1a3023851bfcc5b312b20fc80452256f7f40a5d8722765500ba9
+
+Enable HTTPS on the File Transfer Service
+    Set Device Context    ${PARENT_SN}
+    Execute Command
+    ...    cmd=openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=${PARENT_IP} -addext subjectAltName=IP:${PARENT_IP} -keyout /etc/tedge/tedge-http.key -out /etc/tedge/tedge-http.crt
+    Execute Command    chown tedge:tedge /etc/tedge/tedge-http.key /etc/tedge/tedge-http.crt
+    Execute Command    sudo tedge config set http.cert_path /etc/tedge/tedge-http.crt
+    Execute Command    sudo tedge config set http.key_path /etc/tedge/tedge-http.key
+    Restart Service    tedge-agent
+    ${restart_time}=    ThinEdgeIO.Get Unix Timestamp
+    Restart Firmware plugin
+    # On startup, the plugin asks Cumulocity for its pending operations (500).
+    # An operation created before Cumulocity answers is delivered twice, so create it only after this request.
+    Should Have MQTT Messages    c8y/s/us    message_pattern=^500$    date_from=${restart_time}
+    ${certificate}=    Execute Command    cat /etc/tedge/tedge-http.crt
+    Set Device Context    ${CHILD_SN}
+    Execute Command    echo "${certificate}" > /etc/tedge/tedge-http.crt
+
+Disable HTTPS on the File Transfer Service
+    Set Device Context    ${PARENT_SN}
+    Execute Command    sudo tedge config unset http.cert_path
+    Execute Command    sudo tedge config unset http.key_path
+    Restart Service    tedge-agent
+    Restart Firmware plugin
 
 Validate Cumulocity operation status and MO
     Cumulocity.Operation Should Be SUCCESSFUL    ${operation}
