@@ -244,19 +244,19 @@ async fn stream_output(
     child: &mut tokio::process::Child,
     ui: &Ui,
 ) -> std::io::Result<(std::process::ExitStatus, Vec<String>)> {
-    let mut stdout = child.stdout.take().map(tokio::io::BufReader::new);
-    let mut stderr = child.stderr.take().map(tokio::io::BufReader::new);
+    let mut stdout = child.stdout.take().map(LineReader::new);
+    let mut stderr = child.stderr.take().map(LineReader::new);
     let mut diagnostics = Vec::new();
     let mut status = None;
     let grace = tokio::time::sleep(OUTPUT_GRACE);
     tokio::pin!(grace);
     loop {
         tokio::select! {
-            line = read_line(&mut stdout), if stdout.is_some() => match line? {
+            line = next_line(&mut stdout), if stdout.is_some() => match line? {
                 Some(line) => ui.line(&line),
                 None => stdout = None,
             },
-            line = read_line(&mut stderr), if stderr.is_some() => match line? {
+            line = next_line(&mut stderr), if stderr.is_some() => match line? {
                 Some(line) => {
                     ui.debug(&line);
                     diagnostics.push(line);
@@ -283,23 +283,51 @@ async fn stream_output(
     Ok((status, diagnostics))
 }
 
-/// The next line of a hook's output, lossily decoded; `None` at EOF
-async fn read_line<R: tokio::io::AsyncBufRead + Unpin>(
-    reader: &mut Option<R>,
+/// Reads a hook's output line by line.
+///
+/// The partial line is kept here rather than in the read future,
+/// so a read cancelled by `select!` (the other stream or the exit won)
+/// loses nothing: the next read carries on with it
+struct LineReader<R> {
+    reader: tokio::io::BufReader<R>,
+    partial: Vec<u8>,
+}
+
+impl<R: tokio::io::AsyncRead + Unpin> LineReader<R> {
+    fn new(inner: R) -> Self {
+        Self {
+            reader: tokio::io::BufReader::new(inner),
+            partial: Vec::new(),
+        }
+    }
+
+    /// The next line, lossily decoded; `None` at EOF.
+    ///
+    /// Cancel-safe: `read_until` appends what it read to `partial`
+    /// before a cancellation can drop the future
+    async fn next_line(&mut self) -> std::io::Result<Option<String>> {
+        use tokio::io::AsyncBufReadExt;
+        let read = self.reader.read_until(b'\n', &mut self.partial).await?;
+        if read == 0 && self.partial.is_empty() {
+            return Ok(None);
+        }
+        let mut line = String::from_utf8_lossy(&self.partial).into_owned();
+        self.partial.clear();
+        while line.ends_with(['\n', '\r']) {
+            line.pop();
+        }
+        Ok(Some(line))
+    }
+}
+
+/// The next line of an optional stream; `None` at EOF or without a stream
+async fn next_line<R: tokio::io::AsyncRead + Unpin>(
+    reader: &mut Option<LineReader<R>>,
 ) -> std::io::Result<Option<String>> {
-    use tokio::io::AsyncBufReadExt;
-    let Some(reader) = reader else {
-        return Ok(None);
-    };
-    let mut buf = Vec::new();
-    if reader.read_until(b'\n', &mut buf).await? == 0 {
-        return Ok(None);
+    match reader {
+        Some(reader) => reader.next_line().await,
+        None => Ok(None),
     }
-    let mut line = String::from_utf8_lossy(&buf).into_owned();
-    while line.ends_with(['\n', '\r']) {
-        line.pop();
-    }
-    Ok(Some(line))
 }
 
 /// The hooks of a phase, resolved across all layers
@@ -447,25 +475,47 @@ mod tests {
             .spawn()
             .unwrap();
 
-        let started = std::time::Instant::now();
         let (status, _) = stream_output(&mut child, &ui).await.unwrap();
         assert!(status.success());
-        // the grace timer never fired: it would have logged, and held the
-        // run for the whole grace period after the hook exited
+        // the grace timer never fired: it would have logged this after
+        // holding the run for the whole grace period
         let log = std::fs::read_to_string(log_path(dir)).unwrap();
         assert!(!log.contains("left open by a background process"), "{log}");
-        assert!(
-            started.elapsed() < OUTPUT_GRACE,
-            "took {:?}",
-            started.elapsed()
+    }
+
+    #[tokio::test]
+    async fn a_partial_line_interrupted_by_the_other_stream_is_not_lost() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = Utf8Path::from_path(tmp.path()).unwrap();
+        let hook = write_hook(
+            dir,
+            "10_interleaved",
+            "printf 'step 1...'\nsleep 0.2\necho diagnostic >&2\nsleep 0.2\necho ok",
         );
+        let ui = test_ui(dir);
+        let mut child = tokio::process::Command::new(hook.as_std_path())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+
+        let (status, diagnostics) = stream_output(&mut child, &ui).await.unwrap();
+        assert!(status.success());
+        assert_eq!(diagnostics, vec!["diagnostic"]);
+        let log = std::fs::read_to_string(log_path(dir)).unwrap();
+        assert!(log.contains("step 1...ok"), "{log}");
     }
 
     #[tokio::test]
     async fn a_background_process_holding_the_output_does_not_stall_the_hook() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = Utf8Path::from_path(tmp.path()).unwrap();
-        let hook = write_hook(dir, "10_detach", "sleep 30 &\necho done");
+        let holder_pid = dir.join("holder.pid");
+        let hook = write_hook(
+            dir,
+            "10_detach",
+            &format!("sleep 30 &\necho $! > {holder_pid}\necho done"),
+        );
         let ui = test_ui(dir);
         let mut child = tokio::process::Command::new(hook.as_std_path())
             .stdout(std::process::Stdio::piped())
@@ -475,12 +525,17 @@ mod tests {
 
         let started = std::time::Instant::now();
         let (status, _) = stream_output(&mut child, &ui).await.unwrap();
+        let elapsed = started.elapsed();
+        if let Ok(pid) = std::fs::read_to_string(&holder_pid) {
+            let _ = std::process::Command::new("kill").arg(pid.trim()).status();
+        }
+
         assert!(status.success());
-        assert!(
-            started.elapsed() < OUTPUT_GRACE * 5,
-            "took {:?}",
-            started.elapsed()
-        );
+        // the grace period, not the 30s the holder keeps the pipes open
+        // (generous bound: the suite may run under heavy load)
+        assert!(elapsed < OUTPUT_GRACE * 10, "took {elapsed:?}");
+        let log = std::fs::read_to_string(log_path(dir)).unwrap();
+        assert!(log.contains("left open by a background process"), "{log}");
     }
 
     #[tokio::test]

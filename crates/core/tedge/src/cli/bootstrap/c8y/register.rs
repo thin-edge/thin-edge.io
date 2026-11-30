@@ -322,6 +322,16 @@ impl BootstrapCommand {
         Ok(())
     }
 
+    /// Where the `basic-preregistered` method stores this instance's credentials
+    /// (which need not be the configured `credentials_path` yet:
+    /// bootstrap moves the legacy default under the mapper's directory)
+    pub(in crate::cli::bootstrap) async fn basic_auth_credentials_path(
+        &self,
+        config: &TEdgeConfig,
+    ) -> anyhow::Result<Utf8PathBuf> {
+        Ok(self.basic_auth_target(config).await?.credentials_path)
+    }
+
     /// Where this instance keeps its basic-auth state
     async fn basic_auth_target(&self, config: &TEdgeConfig) -> anyhow::Result<BasicAuthTarget> {
         if let Some(name) = self.custom_mapper_name() {

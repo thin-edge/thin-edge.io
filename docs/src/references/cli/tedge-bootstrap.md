@@ -100,7 +100,7 @@ Options:
           Combined with --dry-run: walk the wizard, save the answers, apply nothing — then apply here or on another device with --from
 
       --re-register
-          Remove the instance's existing registration artifacts first, so registration re-runs against the kept configuration: its credentials file, its certificate and CSR (for the default instance this is the shared device certificate and private key, removed with a warning as other cloud connections may use them). Hooks receive --re-register so they can re-register too
+          Remove the instance's existing registration artifacts first, so registration re-runs against the kept configuration: its credentials file, its certificate and CSR (for the default instance this is the shared device certificate and private key, removed with a warning as other cloud connections may use them). With --register basic-preregistered only the credentials file is removed: the device certificate and key are kept. Hooks receive --re-register so they can re-register too
 
       --clean
           Unwind the instance before bootstrapping: everything --re-register removes, plus the configuration bootstrap manages for the instance (its endpoints, auth method, credentials location, per-instance defaults, and the settings this run applies); other settings of the cloud's section and device-global settings are kept. The run then needs its inputs supplied afresh. Hooks receive --clean so they can remove their own state too

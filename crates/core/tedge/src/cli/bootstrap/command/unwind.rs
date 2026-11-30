@@ -84,9 +84,7 @@ impl BootstrapCommand {
                     .await?;
             }
             None if matches!(self.register, RegistrationMethod::BasicPreregistered) => {
-                let c8y_config = self.c8y_config(config)?;
-                let credentials: Utf8PathBuf =
-                    c8y_config.cloud_specific.credentials_path.clone().into();
+                let credentials = self.basic_auth_credentials_path(config).await?;
                 self.remove(&credentials).await?;
             }
             None => {
@@ -379,13 +377,9 @@ url = "prod.example.com"
         command.re_register = true;
         command.register = RegistrationMethod::BasicPreregistered;
         let config = fx.config().await;
-        let credentials: Utf8PathBuf = command
-            .c8y_config(&config)
-            .unwrap()
-            .cloud_specific
-            .credentials_path
-            .clone()
-            .into();
+        // where the method stores them: under the mapper's directory,
+        // not the legacy default c8y.credentials_path
+        let credentials = fx.config_dir.join("mappers/c8y/credentials.toml");
         let shared_cert: Utf8PathBuf = config.device_cert_path(None::<&Cloud>).unwrap().into();
         let shared_key: Utf8PathBuf = config.device_key_path(None::<&Cloud>).unwrap().into();
         touch(&credentials);

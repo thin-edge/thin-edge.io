@@ -408,6 +408,12 @@ impl BootstrapCommand {
         &self,
         config: &TEdgeConfig,
     ) -> anyhow::Result<Vec<Utf8PathBuf>> {
+        // Pre-registered credentials are proven by their own file only:
+        // a device certificate (e.g. used by another cloud) says nothing
+        // about them
+        if matches!(self.register, RegistrationMethod::BasicPreregistered) {
+            return Ok(vec![self.basic_auth_credentials_path(config).await?]);
+        }
         match self.custom_mapper_name() {
             None => {
                 // Built-in clouds: a device certificate
@@ -649,6 +655,25 @@ mod tests {
         .unwrap();
         assert!(!command.registration_present(&config).await);
         touch(&fx.config_dir.join("mappers/acme/secrets/acme.toml"));
+        assert!(command.registration_present(&config).await);
+    }
+
+    #[tokio::test]
+    async fn preregistered_credentials_are_registered_by_their_own_file_only() {
+        let fx = Fixture::new("").await;
+        let mut command = fx.command(Cloud::c8y(None));
+        command.register = RegistrationMethod::BasicPreregistered;
+        let config = fx.config().await;
+
+        // a device certificate (e.g. used by another cloud) is not enough,
+        // nor is a file at the legacy default credentials path
+        let shared_cert: Utf8PathBuf = config.device_cert_path(None::<&Cloud>).unwrap().into();
+        touch(&shared_cert);
+        touch(&fx.config_dir.join("credentials.toml"));
+        assert!(!command.registration_present(&config).await);
+
+        // the file the method writes is
+        touch(&fx.config_dir.join("mappers/c8y/credentials.toml"));
         assert!(command.registration_present(&config).await);
     }
 
