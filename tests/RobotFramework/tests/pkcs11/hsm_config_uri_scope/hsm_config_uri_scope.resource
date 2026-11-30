@@ -156,3 +156,29 @@ Reset the PIN of a token excluded by the configured URI
     ...    tedge hsm change-pin --reset --so-pin 123456 --new-pin 654321 "pkcs11:token=token1"
     ...    conflicts with the configured device.cryptoki.uri
     List all keys on token    token2    pin=123456
+
+Create a CSR without a key URI when the configured URI selects a key
+    Set tedge-p11-server Uri    pkcs11:token=token2;object=token2-key
+    Command Should Fail With
+    ...    tedge cert create-csr --device-id test-device --output-path /tmp/test-device.csr
+    ...    which selects a single key
+    Execute Command    cmd=test ! -e /tmp/test-device.csr
+    [Teardown]    Execute Command    cmd=rm -f /tmp/test-device.csr
+
+Create a CSR without a key URI when the configured URI selects a token
+    Set tedge-p11-server Uri    pkcs11:token=token2
+    Execute Command    cmd=tedge cert create-csr --device-id test-device --output-path /tmp/test-device.csr
+    Execute Command    cmd=openssl req -in /tmp/test-device.csr -noout -verify
+    [Teardown]    Execute Command    cmd=rm -f /tmp/test-device.csr
+
+Change the PIN of the token when the configured URI selects a key
+    Set tedge-p11-server Uri    pkcs11:token=token2;object=token2-key
+    Command Should Fail With
+    ...    tedge hsm change-pin --current-pin 123456 --new-pin 654321 "pkcs11:token=token2"
+    ...    which selects a single key
+    List all keys on token    token2    pin=123456
+
+Change the PIN of the token selected by the configured URI
+    Set tedge-p11-server Uri    pkcs11:token=token2
+    Execute Command    cmd=tedge hsm change-pin --current-pin 123456 --new-pin 654321 "pkcs11:token=token2"
+    List all keys on token    token2    pin=654321

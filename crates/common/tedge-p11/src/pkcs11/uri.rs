@@ -141,13 +141,6 @@ impl<'a> Pkcs11Uri<'a> {
             matches!((a, b), (Some(a), Some(b)) if a != b)
         }
 
-        if (config.object.is_some() && self.object.is_none())
-            || (config.id.is_some() && self.id.is_none())
-        {
-            // config targets key object but request targets token
-            return true;
-        }
-
         differs(&self.token, &config.token)
             || differs(&self.serial, &config.serial)
             || differs(&self.id, &config.id)
@@ -157,6 +150,15 @@ impl<'a> Pkcs11Uri<'a> {
                 .other
                 .iter()
                 .any(|(k, v)| config.other.get(k).is_some_and(|o| o != v))
+    }
+
+    /// Whether `config` selects a key by an attribute (`object` or `id`) that `self` doesn't have.
+    ///
+    /// Such a request selects another key or the whole token rather than the key of `config`,
+    /// even if it doesn't [conflict](Self::conflicts_with) with any attribute of `config`.
+    pub fn misses_key_attributes_of(&self, config: &Self) -> bool {
+        (config.object.is_some() && self.object.is_none())
+            || (config.id.is_some() && self.id.is_none())
     }
 
     /// Check if a PKCS11 URIs matches the other URI.
@@ -329,6 +331,22 @@ mod tests {
         assert!(!parse("pkcs11:token=a").conflicts_with(&parse("pkcs11:token=a;serial=1")));
         assert!(!parse("pkcs11:token=a").conflicts_with(&parse("pkcs11:serial=1")));
         assert!(!parse("pkcs11:").conflicts_with(&parse("pkcs11:token=a")));
+    }
+
+    #[test]
+    fn request_without_key_misses_key_attributes_of_config_naming_a_key() {
+        let parse = |s| Pkcs11Uri::parse(s).unwrap();
+
+        // `tedge cert create-csr` with `device.key_uri` unset sends no URI
+        assert!(parse("pkcs11:").misses_key_attributes_of(&parse("pkcs11:object=k")));
+        // `tedge hsm change-pin "pkcs11:token=token2"` sends a token URI
+        assert!(parse("pkcs11:token=t").misses_key_attributes_of(&parse("pkcs11:token=t;id=%01")));
+        assert!(
+            !parse("pkcs11:token=t;object=k").misses_key_attributes_of(&parse("pkcs11:object=k"))
+        );
+        // a configured token URI doesn't restrict the keys of the token
+        assert!(!parse("pkcs11:").misses_key_attributes_of(&parse("pkcs11:token=t")));
+        assert!(!parse("pkcs11:token=t").misses_key_attributes_of(&parse("pkcs11:token=t")));
     }
 
     #[test]

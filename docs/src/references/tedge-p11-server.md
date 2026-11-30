@@ -70,7 +70,8 @@ After ensuring `tedge` will be able to connect to the socket mounting it to an a
 tedge config set device.cryptoki.enable socket
 tedge config set device.cryptoki.socket_path /path/to/socket.sock
 tedge config set device.cryptoki.pin 123456
-tedge config set device.cryptoki.uri "pkcs11:model=SoftHSM%20v2;manufacturer=SoftHSM%20project;serial=83f9cf49039c051a;token=my-token;id=%01;object=my-key;type=private"
+tedge config set device.cryptoki.uri "pkcs11:model=SoftHSM%20v2;manufacturer=SoftHSM%20project;serial=83f9cf49039c051a;token=my-token"
+tedge config set device.key_uri "pkcs11:model=SoftHSM%20v2;manufacturer=SoftHSM%20project;serial=83f9cf49039c051a;token=my-token;id=%01;object=my-key;type=private"
 ```
 
 ## Key selection

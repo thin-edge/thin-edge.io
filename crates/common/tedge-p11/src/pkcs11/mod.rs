@@ -1039,11 +1039,7 @@ impl Cryptoki {
             }
             ConfigUriScope::Restrict => {
                 let config_uri = self.config_uri()?;
-                anyhow::ensure!(
-                    !request_uri.conflicts_with(&config_uri),
-                    "Failed to find a key: the requested URI conflicts with the configured \
-                     device.cryptoki.uri"
-                );
+                ensure_within_config_uri(&request_uri, &config_uri)?;
                 let mut request_uri = request_uri;
                 request_uri.append_attributes(config_uri);
                 Ok(request_uri)
@@ -1492,6 +1488,29 @@ fn export_slot_uri(slot: Slot, token_info: &TokenInfo) -> String {
             slot.id()
         )
     }
+}
+
+/// Fails if a request selects something the configured `device.cryptoki.uri` doesn't allow.
+///
+/// If the configured URI selects a key, only that key can be used, so requests for other keys or
+/// for the token itself (e.g. changing its PIN) are rejected.
+fn ensure_within_config_uri(
+    request: &uri::Pkcs11Uri,
+    config: &uri::Pkcs11Uri,
+) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        !request.misses_key_attributes_of(config),
+        "Failed to find a key: the request conflicts with the configured device.cryptoki.uri, \
+         which selects a single key. Only that key can be used. To use other keys or manage the \
+         token, set device.cryptoki.uri to a URI of the token, without `object` and `id` \
+         attributes"
+    );
+    anyhow::ensure!(
+        !request.conflicts_with(config),
+        "Failed to find a key: the requested URI conflicts with the configured \
+         device.cryptoki.uri"
+    );
+    Ok(())
 }
 
 /// Whether a slot and the token it holds match the attributes given in a PKCS #11 URI.

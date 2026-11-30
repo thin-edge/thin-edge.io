@@ -65,3 +65,15 @@ change-pin refuses to change the PIN when the configured URI selects an empty to
 
 change-pin --reset refuses to reset the PIN of a token excluded by the configured URI
     Reset the PIN of a token excluded by the configured URI
+
+create-csr without a key URI refuses to use the configured URI selecting a key
+    Create a CSR without a key URI when the configured URI selects a key
+
+create-csr without a key URI uses the token selected by the configured URI
+    Create a CSR without a key URI when the configured URI selects a token
+
+change-pin refuses to change the PIN when the configured URI selects a key
+    Change the PIN of the token when the configured URI selects a key
+
+change-pin changes the PIN of the token selected by the configured URI
+    Change the PIN of the token selected by the configured URI
