@@ -532,13 +532,21 @@ define_tedge_config! {
             #[tedge_config(example = "123456", default(value = "123456"))]
             pin: Arc<str>,
 
-            /// A PKCS #11 token allowed to be used for PKCS #11 management commands.
+            /// A PKCS #11 URI limiting the tokens and keys that tedge-p11-server can use.
             ///
-            /// If set, management commands like init, create-key, delete-key, change-pin, etc. can only be used with a
-            /// token matching this URI. If unset, management commands can be used with all tokens.
+            /// The `tedge hsm` init, create-key, delete-key and change-pin commands, and reading the public key (e.g. by
+            /// `tedge cert create-csr`), can only use the token or key selected by this URI. Attributes missing from the
+            /// requested URI are taken from this URI, and a request setting another value for an attribute fails. If this
+            /// URI selects a key (has `object` or `id` attributes), only that key can be used, so commands using other keys
+            /// or the whole token (like change-pin) fail; to use them, set this to a URI of the token. If unset, these
+            /// commands can be used with all tokens.
             ///
-            /// Other read-only commands like list-keys, list-tokens are unaffected by this option. Which key is used
-            /// for the cloud connection is selected by `device.key_uri` and is also unaffected by this option.
+            /// For signing, the attributes of this URI take precedence over those of `device.key_uri`. For example, if
+            /// `cryptoki.uri=pkcs11:token=token1` and `device.key_uri=pkcs11:token=token2;object=key1`, tedge-p11-server
+            /// uses the URI `pkcs11:token=token1;object=key1`.
+            ///
+            /// The `tedge hsm` list-tokens command, and list-keys with a URI, are unaffected by this option. list-keys
+            /// without a URI lists the keys matching this URI.
             ///
             /// For more information about PKCS11 URIs, see RFC7512.
 

@@ -76,12 +76,22 @@ tedge config set device.key_uri "pkcs11:model=SoftHSM%20v2;manufacturer=SoftHSM%
 
 ## Key selection
 
-<!-- NOTE: this behaviour is currently not tested directly -->
 In addition to the key selection behaviour described on [main HSM reference page](./hsm-support.md#key-selection),
-the `tedge-p11-server`, using the `device.cryptoki.uri` option, can be used to set a filter that
-narrows down tokens/key objects `tedge` can access. For example, if `device.cryptoki.uri` contains a
-URI that identifies a token, then regardless of value of `device.key_uri`, only objects from this
-token will be considered for a key.
+the `device.cryptoki.uri` option of `tedge-p11-server` limits the tokens and keys `tedge` can use:
+
+- For signing, the attributes of `device.cryptoki.uri` take precedence over those of `device.key_uri`.
+  For example, if `device.cryptoki.uri` identifies a token,
+  then regardless of the value of `device.key_uri`,
+  only objects from this token are considered for a key.
+- `tedge cert create-csr` and the `tedge hsm` commands `init`, `create-key`, `delete-key` and `change-pin`
+  fail if the requested URI sets another value for an attribute of `device.cryptoki.uri`.
+- If `device.cryptoki.uri` identifies a key, only that key can be used.
+  Commands using another key or the whole token fail,
+  including `tedge hsm change-pin` and `tedge cert create-csr` without `device.key_uri`.
+  To use these commands, set `device.cryptoki.uri` to a URI of the token
+  and select the key with `device.key_uri`.
+- `tedge hsm list-tokens`, and `tedge hsm list-keys` with a URI, are not limited by `device.cryptoki.uri`.
+  `tedge hsm list-keys` without a URI only lists the keys matching `device.cryptoki.uri`.
 
 ## Relevant configuration
 
@@ -95,7 +105,7 @@ device.cryptoki.module_path  A path to the PKCS#11 module used for interaction w
         device.cryptoki.pin  Pin value for logging into the HSM.
                              Example: 123456
 
-        device.cryptoki.uri  A URI of the token/object to be used by tedge-p11-server.  See RFC #7512.
+        device.cryptoki.uri  A PKCS #11 URI limiting the tokens and keys that tedge-p11-server can use.  The `tedge hsm` init, create-key, delete-key and change-pin commands, and reading the public key (e.g. by `tedge cert create-csr`), can only use the token or key selected by this URI. Attributes missing from the requested URI are taken from this URI, and a request setting another value for an attribute fails. If this URI selects a key (has `object` or `id` attributes), only that key can be used, so commands using other keys or the whole token (like change-pin) fail; to use them, set this to a URI of the token. If unset, these commands can be used with all tokens.  For signing, the attributes of this URI take precedence over those of `device.key_uri`. For example, if `cryptoki.uri=pkcs11:token=token1` and `device.key_uri=pkcs11:token=token2;object=key1`, tedge-p11-server uses the URI `pkcs11:token=token1;object=key1`.  The `tedge hsm` list-tokens command, and list-keys with a URI, are unaffected by this option. list-keys without a URI lists the keys matching this URI.  For more information about PKCS11 URIs, see RFC7512.
                              Example: pkcs11:token=my-pkcs11-token;object=my-key
 
 device.cryptoki.socket_path  A path to the tedge-p11-server socket.  Needs to be set when `device.cryptoki.mode` is set to `socket`.
@@ -143,7 +153,9 @@ Options:
           [env: TEDGE_DEVICE_CRYPTOKI_PIN]
 
       --uri <URI>
-          A URI of the token/object to use.
+          A URI limiting the tokens and keys that clients can use.
+          
+          Management requests (init, create/delete key, change PIN) and reading public keys can only use the token or key selected by this URI. If the URI selects a key, only that key can be used. For signing, the attributes of this URI take precedence over the requested ones. Listing tokens, and listing keys of an explicitly requested token, is not limited.
           
           See RFC #7512.
           

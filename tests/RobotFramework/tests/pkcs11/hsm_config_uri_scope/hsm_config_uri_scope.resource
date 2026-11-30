@@ -2,12 +2,12 @@
 Documentation       Keywords for testing `tedge hsm` commands when `device.cryptoki.uri` restricts the
 ...                 tokens and keys tedge-p11-server can use.
 ...
-...                 tedge-p11-server uses its `device.cryptoki.uri` as a base for every request URI.
-...                 For read-only requests, when both set the same attribute, the server's value wins,
-...                 so the commands check on the client side that the request was not served from
-...                 another token.
-...                 For management requests (create-key, delete-key, change-pin) an attribute
-...                 conflict between the request and configured URI returns an error.
+...                 list-tokens and list-keys with a URI ignore `device.cryptoki.uri`; list-keys without
+...                 a URI only shows the keys matching it.
+...                 For management requests (init, create-key, delete-key, change-pin) an attribute
+...                 conflict between the request and configured URI returns an error. If the
+...                 configured URI selects a key, management requests for other keys or for the token
+...                 return an error too.
 
 Resource            ../pkcs11_common.resource
 Resource            ../create_key_hsm/create_key_hsm.resource
@@ -51,8 +51,16 @@ List tokens ignoring the configured URI
     Should Match Regexp    ${stdout}    Label:\\s+token1
     Should Match Regexp    ${stdout}    Label:\\s+token2
 
-Initialize a token ignoring the configured URI
+Initialize a token excluded by the configured URI
     Set tedge-p11-server Uri    pkcs11:token=token2
+    Command Should Fail With
+    ...    tedge hsm init --label token3
+    ...    conflicts with the configured device.cryptoki.uri
+    ${stdout}=    Execute Command    cmd=tedge hsm list-tokens
+    Should Not Match Regexp    ${stdout}    Label:\\s+token3
+
+Initialize the token selected by the configured URI
+    Set tedge-p11-server Uri    pkcs11:token=token3
     ${stdout}=    Execute Command    cmd=tedge hsm init --label token3    strip=True
     Should Contain    ${stdout}    token=token3
 

@@ -573,6 +573,17 @@ impl TedgeP11Service for Cryptoki {
             .map(|uri| uri::Pkcs11Uri::parse(uri).context("Failed to parse PKCS #11 URI"))
             .transpose()?;
 
+        // Like the other management commands, init can only create the token selected by the
+        // configured URI, i.e. the token must get the configured label.
+        let mut new_token_uri = request
+            .uri
+            .as_deref()
+            .map(|uri| uri::Pkcs11Uri::parse(uri).context("Failed to parse PKCS #11 URI"))
+            .transpose()?
+            .unwrap_or_default();
+        new_token_uri.token = Some(label.as_str().into());
+        ensure_within_config_uri(&new_token_uri, &self.config_uri()?)?;
+
         // A usable token that already carries the requested label; used for idempotent re-runs.
         let usable_with_label = || {
             tokens

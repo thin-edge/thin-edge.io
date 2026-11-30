@@ -1,9 +1,10 @@
 *** Settings ***
 Documentation       `tedge hsm` commands when `device.cryptoki.uri` restricts tedge-p11-server.
 ...
-...                 For create-key, delete-key and change-pin, tedge-p11-server only adds the attributes
-...                 of the configured URI that are missing in the request, and fails with a "key not
-...                 found" error if the two URIs set different values for the same attribute.
+...                 For init, create-key, delete-key and change-pin, tedge-p11-server only adds the
+...                 attributes of the configured URI that are missing in the request, and fails with a
+...                 "key not found" error if the two URIs set different values for the same attribute,
+...                 or if the configured URI selects a key and the request doesn't select that key.
 ...
 ...                 There is no `initial.robot` variant, as released tedge-p11-server versions can't
 ...                 list keys, delete keys, or change PINs.
@@ -27,8 +28,11 @@ ${TEDGE_P11_SERVER_VERSION}     ${EMPTY}
 list-tokens lists tokens excluded by the configured URI
     List tokens ignoring the configured URI
 
-init initializes a token excluded by the configured URI
-    Initialize a token ignoring the configured URI
+init refuses to initialize a token excluded by the configured URI
+    Initialize a token excluded by the configured URI
+
+init initializes the token selected by the configured URI
+    Initialize the token selected by the configured URI
 
 list-keys with the URI argument lists only keys matching request URI
     List keys from a token excluded by the configured URI
