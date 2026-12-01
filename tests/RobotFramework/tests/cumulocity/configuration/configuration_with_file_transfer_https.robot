@@ -51,6 +51,19 @@ File Transfer Service is accessible over HTTPS from child device
     ...    timeout=0
     Should Be Equal    ${code}    404
 
+Child device agent runs the commands of its own services over HTTPS
+    # As documented, a child device needs no configuration when the main device serves HTTPS:
+    # its HTTP requests to the entity store of the main device are redirected to HTTPS
+    Disable Certificate Authentication for File Transfer Service
+    Disable HTTP Client Certificate for FTS client
+    Service Command Should Be Run By Child Device Agent    robot-https-1
+    [Teardown]    Enable HTTP Client Certificate for FTS client
+
+Child device agent runs the commands of its own services over HTTPS with client authentication
+    Enable Certificate Authentication for File Transfer Service
+    Service Command Should Be Run By Child Device Agent    robot-https-2
+    [Teardown]    Disable Certificate Authentication for File Transfer Service
+
 Configuration snapshots are uploaded to File Transfer Service via HTTPS
     Get Configuration Should Succeed    device=${CHILD_SN}    external_id=${PARENT_SN}:device:${CHILD_SN}
 
@@ -108,6 +121,25 @@ Get Configuration Should Succeed
     ...    ${events[0]["id"]}
     ...    expected_md5=${expected_checksum}
     RETURN    ${contents}
+
+Service Command Should Be Run By Child Device Agent
+    [Arguments]    ${cmd_id}
+    VAR    ${topic}=    te/device/${CHILD_SN}/service/sleeper/cmd/probe/${cmd_id}
+    ThinEdgeIO.Set Device Context    ${CHILD_SN}
+    ${start_time}=    Get Unix Timestamp
+    Execute Command    tedge mqtt pub --retain ${topic} '{"status":"init"}'
+
+    # Only the agent of the child device runs the workflows of its services
+    ThinEdgeIO.Set Device Context    ${PARENT_SN}
+    Should Have MQTT Messages    ${topic}    message_pattern=.*service-probed.*    minimum=1
+    Should Have MQTT Messages    ${topic}    message_pattern=.*successful.*    minimum=1
+
+    ThinEdgeIO.Set Device Context    ${CHILD_SN}
+    ${journal_log}=    Execute Command
+    ...    journalctl -u tedge-agent --since "@${start_time}" --no-pager
+    ...    ignore_exit_code=${True}
+    Should Not Contain    ${journal_log}    Failed to read the registration data
+    [Teardown]    Execute Command    tedge mqtt pub --retain ${topic} ''
 
 Get Configuration Should Fail
     [Arguments]    ${failure_reason}    ${external_id}
@@ -169,6 +201,12 @@ Update Configuration Should Succeed
 Enable Certificate Authentication for File Transfer Service
     Set Device Context    ${FTS_SN}
     Execute Command    sudo tedge config set http.ca_path /etc/tedge/device-local-certs/roots
+    Execute Command    sudo systemctl restart tedge-agent
+    ThinEdgeIO.Service Health Status Should Be Up    tedge-agent
+
+Disable Certificate Authentication for File Transfer Service
+    Set Device Context    ${FTS_SN}
+    Execute Command    sudo tedge config unset http.ca_path
     Execute Command    sudo systemctl restart tedge-agent
     ThinEdgeIO.Service Health Status Should Be Up    tedge-agent
 
@@ -310,6 +348,14 @@ Setup Child Device
     Execute Command    sudo systemctl start ${install_package}
 
     Copy Configuration Files    ${child_sn}
+
+    # A service of the child device, whose commands are run by the agent of the child device
+    ThinEdgeIO.Transfer To Device    ${CURDIR}/service_probe.toml    /etc/tedge/operations/
+    Execute Command    sudo systemctl restart ${install_package}
+    Set Device Context    ${PARENT_SN}
+    Execute Command
+    ...    tedge mqtt pub --retain te/device/${CHILD_SN}/service/sleeper '{"@type":"service","@parent":"device/${CHILD_SN}//"}'
+    Set Device Context    ${CHILD_SN}
 
     RETURN    ${child_sn}
 
