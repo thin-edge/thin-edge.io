@@ -42,7 +42,7 @@ rstest = { workspace = true }
 rustls = { workspace = true }
 test-case = { workspace = true }
 time = { workspace = true, features = ["macros"] }
-tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread"] }
+tokio = { workspace = true, features = ["io-util", "macros", "net"] }
 tokio-rustls = { workspace = true }
 
 [lints]

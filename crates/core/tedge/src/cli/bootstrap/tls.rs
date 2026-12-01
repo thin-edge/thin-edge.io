@@ -330,9 +330,8 @@ mod tests {
         assert_eq!(tls_trust_failure(&Wrapper(Box::new(refused))), None);
     }
 
-    /// The rustls error is not always handed through as a typed error
     #[test]
-    fn a_flattened_error_message_is_still_recognised() {
+    fn a_rustls_error_flattened_into_a_message_is_still_recognised() {
         #[derive(Debug)]
         struct Flattened(String);
         impl std::fmt::Display for Flattened {
