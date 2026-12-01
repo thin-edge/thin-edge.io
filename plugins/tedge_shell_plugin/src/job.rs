@@ -214,15 +214,13 @@ impl Job {
     /// Wait for the job to complete, and return its outcome
     ///
     /// At most `max_output_size` bytes of the output of an interrupted command are reported.
-    /// The job files are removed once the outcome has been read.
+    /// The job files are kept, so the outcome can be collected again until [Job::remove] is called.
     pub fn collect(&self, max_output_size: u32) -> std::io::Result<JobOutcome> {
         let lock = match self.open_lock_file() {
             Ok(lock) => lock,
             // The job never started, or its files have been removed, e.g. by a device reboot
             Err(err) if matches!(err.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
-                let outcome = self.missing_outcome("The command could not be started");
-                let _ = std::fs::remove_dir_all(self.path());
-                return Ok(outcome);
+                return Ok(self.missing_outcome("The command could not be started"));
             }
             Err(err) => return Err(err),
         };
@@ -238,8 +236,19 @@ impl Job {
         };
 
         drop(lock);
-        std::fs::remove_dir_all(self.path())?;
         Ok(outcome)
+    }
+
+    /// Remove the job files, once the outcome has been collected and reported
+    ///
+    /// Removing the files of a job which has none, or which have already been removed, succeeds.
+    pub fn remove(&self) -> std::io::Result<()> {
+        match std::fs::remove_dir_all(self.path()) {
+            Err(err) if !matches!(err.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+                Err(err)
+            }
+            _ => Ok(()),
+        }
     }
 
     /// Declare the result to be reported for the running job, should it be interrupted
@@ -428,17 +437,37 @@ mod tests {
     }
 
     #[test]
-    fn the_job_files_are_removed_once_collected() {
+    fn a_job_collected_again_reports_the_same_outcome() {
         let ttd = TempTedgeDir::new();
         let job = created(Job::new(&data_dir(&ttd), "c8y-mapper-1234").unwrap());
         job.run(|_| Ok(completed("hello\n"))).unwrap();
 
+        let first = job.collect(NO_LIMIT).unwrap();
+
+        assert_eq!(job.collect(NO_LIMIT).unwrap(), first);
+    }
+
+    #[test]
+    fn the_job_files_are_removed_once_collected_and_removed() {
+        let ttd = TempTedgeDir::new();
+        let job = created(Job::new(&data_dir(&ttd), "c8y-mapper-1234").unwrap());
+        job.run(|_| Ok(completed("hello\n"))).unwrap();
         job.collect(NO_LIMIT).unwrap();
+
+        job.remove().unwrap();
 
         assert!(!ttd
             .path()
             .join("tedge-shell-plugin/c8y-mapper-1234")
             .exists());
+    }
+
+    #[test]
+    fn removing_the_files_of_a_job_which_has_none_succeeds() {
+        let ttd = TempTedgeDir::new();
+        let job = Job::new(&data_dir(&ttd), "c8y-mapper-1234").unwrap();
+
+        job.remove().unwrap();
     }
 
     #[test]

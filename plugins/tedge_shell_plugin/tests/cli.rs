@@ -78,6 +78,44 @@ fn the_outcome_of_a_background_command_is_collected() {
 }
 
 #[test]
+fn collecting_a_background_command_removes_its_job_files() {
+    let config_dir = TempTedgeDir::new();
+    with_config(&config_dir, "");
+
+    execute_and_collect(&config_dir, "echo hello").success();
+
+    assert!(!job_dir(&config_dir, "c8y-mapper-1234").exists());
+}
+
+#[test]
+fn collecting_with_keep_leaves_the_job_files_for_remove() {
+    let config_dir = TempTedgeDir::new();
+    with_config(&config_dir, "");
+    plugin(&config_dir)
+        .args(["execute", "--cmd-id", "c8y-mapper-1234"])
+        .args(["--command", "echo hello"])
+        .assert()
+        .success();
+
+    for _ in 0..2 {
+        plugin(&config_dir)
+            .args(["collect", "--keep", "--cmd-id", "c8y-mapper-1234"])
+            .assert()
+            .success()
+            .stdout(contains(r#""result":"hello\n""#));
+    }
+    assert!(job_dir(&config_dir, "c8y-mapper-1234").exists());
+
+    for _ in 0..2 {
+        plugin(&config_dir)
+            .args(["remove", "--cmd-id", "c8y-mapper-1234"])
+            .assert()
+            .success();
+    }
+    assert!(!job_dir(&config_dir, "c8y-mapper-1234").exists());
+}
+
+#[test]
 fn a_launch_error_of_a_background_command_is_collected() {
     let config_dir = TempTedgeDir::new();
     with_config(&config_dir, "");
@@ -292,4 +330,9 @@ fn execute_and_collect(config_dir: &TempTedgeDir, command: &str) -> assert_cmd::
     plugin(config_dir)
         .args(["collect", "--cmd-id", "c8y-mapper-1234"])
         .assert()
+}
+
+/// The directory storing the files of a job, with the config dir used as data dir
+fn job_dir(config_dir: &TempTedgeDir, cmd_id: &str) -> camino::Utf8PathBuf {
+    config_dir.path().join("tedge-shell-plugin").join(cmd_id)
 }

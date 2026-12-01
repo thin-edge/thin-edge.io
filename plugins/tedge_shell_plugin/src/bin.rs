@@ -6,6 +6,7 @@ use crate::write_launch_error;
 use crate::write_script_output;
 use crate::OutputFile;
 use crate::ShellOutcome;
+use anyhow::Context;
 use camino::Utf8PathBuf;
 use std::io::Write;
 use std::time::Duration;
@@ -46,7 +47,24 @@ enum ShellAction {
     },
 
     /// Wait for a command started with `execute` to complete, and report its outcome
+    // The files storing the outcome are then removed, unless `--keep` is given.
+    // `--keep` and `remove` are hidden, being used only by the built-in workflow.
     Collect {
+        /// The identifier of the command
+        #[clap(long = "cmd-id")]
+        cmd_id: String,
+
+        /// Keep the files storing the outcome, to be removed later with `remove`
+        ///
+        /// A collect step run again, e.g. when killed by an agent shutdown,
+        /// then reports the same outcome.
+        #[clap(long, hide = true)]
+        keep: bool,
+    },
+
+    /// Remove the files storing the outcome of a command collected with `collect --keep`
+    #[clap(hide = true)]
+    Remove {
         /// The identifier of the command
         #[clap(long = "cmd-id")]
         cmd_id: String,
@@ -161,22 +179,39 @@ pub async fn run(cli: ShellCli, config: TEdgeConfigView) -> anyhow::Result<()> {
             .await??;
             Ok(())
         }
-        ShellAction::Collect { cmd_id } => {
+        ShellAction::Collect { cmd_id, keep } => {
             // Without a data dir, no job has been run and the command would be reported as interrupted
             if let Err(reason) = check_data_dir(&config.data_dir) {
                 return report(Err(reason));
             }
             let job = Job::new(&config.data_dir, &cmd_id)?;
             let max_output_size = config.max_output_size;
-            let outcome = tokio::task::spawn_blocking(move || job.collect(max_output_size))
+            let data_dir = config.data_dir.root().to_owned();
+            let outcome = tokio::task::spawn_blocking(move || {
+                let outcome = job.collect(max_output_size).map_err(|err| {
+                    format!("Failed to collect the command outcome from the data dir '{data_dir}': {err}")
+                })?;
+                if !keep {
+                    job.remove().map_err(|err| {
+                        format!("Failed to remove the files of the command {cmd_id} from the data dir '{data_dir}': {err}")
+                    })?;
+                }
+                Ok(outcome)
+            })
+            .await?;
+            report(outcome.and_then(JobOutcome::into_shell_outcome))
+        }
+        ShellAction::Remove { cmd_id } => {
+            let job = Job::new(&config.data_dir, &cmd_id)?;
+            tokio::task::spawn_blocking(move || job.remove())
                 .await?
-                .map_err(|err| {
+                .with_context(|| {
                     format!(
-                        "Failed to collect the command outcome from the data dir '{}': {err}",
+                        "Failed to remove the files of the command {cmd_id} from the data dir '{}'",
                         config.data_dir.root()
                     )
-                });
-            report(outcome.and_then(JobOutcome::into_shell_outcome))
+                })?;
+            Ok(())
         }
         ShellAction::SetResult {
             cmd_id,
