@@ -130,12 +130,20 @@ impl EntityStoreClient {
             EntityStoreClient::Remote { urls, http } => {
                 let url = urls.for_entity(topic_id);
                 let request = HttpRequestBuilder::get(&url).build()?;
-                let response = http.await_response(request).await??;
-
-                match response.status() {
-                    StatusCode::NOT_FOUND => Ok(None),
-                    status if status.is_success() => Ok(Some(response.json().await?)),
-                    status => Err(EntityStoreClientError::UnexpectedStatus { url, status }),
+                // The HTTP actor returns an error for any 4xx or 5xx status, so an unknown entity is an error
+                match http.await_response(request).await? {
+                    Err(HttpError::HttpStatusError {
+                        code: StatusCode::NOT_FOUND,
+                        ..
+                    }) => Ok(None),
+                    Err(err) => Err(err.into()),
+                    Ok(response) if response.status().is_success() => {
+                        Ok(Some(response.json().await?))
+                    }
+                    Ok(response) => Err(EntityStoreClientError::UnexpectedStatus {
+                        url,
+                        status: response.status(),
+                    }),
                 }
             }
         }
@@ -184,9 +192,14 @@ mod tests {
         let lookup = tokio::spawn(async move { client.get(&topic_id).await });
 
         http.recv().await.unwrap();
-        http.send(HttpResponseBuilder::new().status(404).build())
-            .await
-            .unwrap();
+        // As returned by the HTTP actor for a 404 status
+        http.send(Err(HttpError::HttpStatusError {
+            code: StatusCode::NOT_FOUND,
+            endpoint: "/te/v1/entities/device/main/service/unknown".to_string(),
+            method: hyper::Method::GET,
+        }))
+        .await
+        .unwrap();
 
         assert_eq!(lookup.await.unwrap().unwrap(), None);
     }
