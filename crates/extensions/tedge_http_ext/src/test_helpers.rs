@@ -58,6 +58,14 @@ impl HttpResponseBuilder {
         }
     }
 
+    /// Adds a header to the response
+    pub fn header(self, name: &str, value: &str) -> Self {
+        HttpResponseBuilder {
+            inner: self.inner.header(name, value),
+            ..self
+        }
+    }
+
     /// Send a JSON body
     pub fn json<T: serde::Serialize + ?Sized>(self, json: &T) -> Self {
         let body = serde_json::to_vec(json)

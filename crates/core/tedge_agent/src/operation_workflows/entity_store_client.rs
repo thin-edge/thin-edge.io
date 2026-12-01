@@ -16,9 +16,13 @@ use tedge_api::mqtt_topics::EntityTopicId;
 use tedge_http_ext::HttpError;
 use tedge_http_ext::HttpRequest;
 use tedge_http_ext::HttpRequestBuilder;
+use tedge_http_ext::HttpResponse;
 use tedge_http_ext::HttpResponseExt;
 use tedge_http_ext::HttpResult;
 use tracing::warn;
+
+// As for the HTTP client of `tedge http` (reqwest's default redirect policy)
+const MAX_REDIRECTS: usize = 10;
 
 // Without it, a request left unanswered would never be retried, as the HTTP client has no timeout
 const LOOKUP_TIMEOUT: Duration = Duration::from_secs(10);
@@ -128,9 +132,21 @@ impl EntityStoreClient {
             }
 
             EntityStoreClient::Remote { urls, http } => {
-                let url = urls.for_entity(topic_id);
+                let mut url = urls.for_entity(topic_id);
                 let request = HttpRequestBuilder::get(&url).build()?;
-                let response = http.await_response(request).await??;
+                let mut response = http.await_response(request).await??;
+
+                // Redirects are followed as by `tedge http`, whose HTTP client follows up to 10 redirects:
+                // e.g. a main device serving HTTPS redirects plain HTTP requests,
+                // and a child device cannot tell from its own configuration that HTTPS is required
+                for _ in 0..MAX_REDIRECTS {
+                    let Some(location) = redirect_location(&response, &url) else {
+                        break;
+                    };
+                    url = location;
+                    let request = HttpRequestBuilder::get(&url).build()?;
+                    response = http.await_response(request).await??;
+                }
 
                 match response.status() {
                     StatusCode::NOT_FOUND => Ok(None),
@@ -140,6 +156,28 @@ impl EntityStoreClient {
             }
         }
     }
+}
+
+/// The location of a redirect response, resolved against the URL of the request
+fn redirect_location(response: &HttpResponse, url: &str) -> Option<String> {
+    if !matches!(
+        response.status(),
+        StatusCode::MOVED_PERMANENTLY
+            | StatusCode::FOUND
+            | StatusCode::SEE_OTHER
+            | StatusCode::TEMPORARY_REDIRECT
+            | StatusCode::PERMANENT_REDIRECT
+    ) {
+        return None;
+    }
+    let location = response
+        .response
+        .headers()
+        .get(hyper::header::LOCATION)?
+        .to_str()
+        .ok()?;
+    let location = url::Url::parse(url).ok()?.join(location).ok()?;
+    Some(location.into())
 }
 
 #[cfg(test)]
@@ -204,6 +242,102 @@ mod tests {
             .unwrap();
 
         assert!(lookup.await.unwrap().is_err());
+    }
+
+    #[rstest::rstest]
+    #[case::moved_permanently(301)]
+    #[case::found(302)]
+    #[case::see_other(303)]
+    #[case::temporary_redirect(307)]
+    #[case::permanent_redirect(308)]
+    #[tokio::test]
+    async fn a_redirect_is_followed(#[case] status: u16) {
+        let (mut client, mut http) = spawn_remote_client();
+        let topic_id: EntityTopicId = "device/child01//".parse().unwrap();
+        let expected = EntityMetadata::new(topic_id.clone(), EntityType::ChildDevice)
+            .with_parent(EntityTopicId::default_main_device());
+
+        let lookup = tokio::spawn(async move { client.get(&topic_id).await });
+
+        let request = http.recv().await.unwrap();
+        assert_eq!(request.uri(), CHILD01_HTTP_URL);
+        http.send(redirect(status, CHILD01_HTTPS_URL))
+            .await
+            .unwrap();
+
+        let request = http.recv().await.unwrap();
+        assert_eq!(request.uri(), CHILD01_HTTPS_URL);
+        http.send(
+            HttpResponseBuilder::new()
+                .status(200)
+                .json(&expected)
+                .build(),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(lookup.await.unwrap().unwrap(), Some(expected));
+    }
+
+    #[tokio::test]
+    async fn a_relative_redirect_is_resolved_against_the_request_url() {
+        let (mut client, mut http) = spawn_remote_client();
+        let topic_id: EntityTopicId = "device/child01//".parse().unwrap();
+
+        let lookup = tokio::spawn(async move { client.get(&topic_id).await });
+
+        http.recv().await.unwrap();
+        http.send(redirect(307, "/te/v1/entities/device/child02//"))
+            .await
+            .unwrap();
+
+        let request = http.recv().await.unwrap();
+        assert_eq!(
+            request.uri(),
+            "http://127.0.0.1:8000/te/v1/entities/device/child02//"
+        );
+        http.send(HttpResponseBuilder::new().status(500).build())
+            .await
+            .unwrap();
+
+        assert!(lookup.await.unwrap().is_err());
+    }
+
+    #[tokio::test]
+    async fn a_lookup_stops_following_redirects_after_10() {
+        let (mut client, mut http) = spawn_remote_client();
+        let topic_id: EntityTopicId = "device/child01//".parse().unwrap();
+
+        let lookup = tokio::spawn(async move { client.get(&topic_id).await });
+
+        // The first request, then 10 redirected requests, all redirected again
+        for _ in 0..=MAX_REDIRECTS {
+            http.recv().await.unwrap();
+            http.send(redirect(307, CHILD01_HTTP_URL)).await.unwrap();
+        }
+
+        assert!(matches!(
+            lookup.await.unwrap(),
+            Err(EntityStoreClientError::UnexpectedStatus { status, .. }) if status == StatusCode::TEMPORARY_REDIRECT
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_redirect_without_location_is_an_error() {
+        let (mut client, mut http) = spawn_remote_client();
+        let topic_id: EntityTopicId = "device/child01//".parse().unwrap();
+
+        let lookup = tokio::spawn(async move { client.get(&topic_id).await });
+
+        http.recv().await.unwrap();
+        http.send(HttpResponseBuilder::new().status(307).build())
+            .await
+            .unwrap();
+
+        assert!(matches!(
+            lookup.await.unwrap(),
+            Err(EntityStoreClientError::UnexpectedStatus { status, .. }) if status == StatusCode::TEMPORARY_REDIRECT
+        ));
     }
 
     #[tokio::test(start_paused = true)]
@@ -316,6 +450,16 @@ mod tests {
             lookup.await.unwrap(),
             Err(EntityStoreClientError::Timeout { .. })
         ));
+    }
+
+    const CHILD01_HTTP_URL: &str = "http://127.0.0.1:8000/te/v1/entities/device/child01//";
+    const CHILD01_HTTPS_URL: &str = "https://127.0.0.1:8000/te/v1/entities/device/child01//";
+
+    fn redirect(status: u16, location: &str) -> HttpResult {
+        HttpResponseBuilder::new()
+            .status(status)
+            .header("location", location)
+            .build()
     }
 
     fn spawn_remote_client() -> (EntityStoreClient, FakeServerBox<HttpRequest, HttpResult>) {
