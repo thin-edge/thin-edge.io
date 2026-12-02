@@ -192,7 +192,7 @@ impl MessageChannel {
 
     pub async fn close(&self) {
         self.queue.lock().await.close();
-        self.notify.notify_one();
+        self.notify.notify_waiters();
     }
 }
 
