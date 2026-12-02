@@ -192,13 +192,14 @@ impl MessageChannel {
 
     pub async fn close(&self) {
         self.queue.lock().await.close();
+        self.notify.notify_one();
     }
 }
 
 impl MessageQueue {
     /// Return None when the queue has been closed and no more messages are pending
-    /// Return Ok(None) when no message is pending but the queue is still open waiting for more messages
-    /// Return Ok(Some(message)) when there is a pending message
+    /// Return Some(None) when no message is pending but the queue is still open waiting for more messages
+    /// Return Some(Some(message)) when there is a pending message
     pub fn pop_front(&mut self) -> Option<Option<Publish>> {
         match self.messages.pop_front() {
             None if self.is_closed => None,
