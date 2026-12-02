@@ -25,7 +25,7 @@ http-body-util = { workspace = true }
 hyper = { workspace = true, features = ["full"] }
 path-clean = { workspace = true }
 plugin_sm = { workspace = true }
-reqwest = { workspace = true }
+reqwest = { workspace = true, features = ["json"] }
 rustls = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -38,7 +38,6 @@ tedge_config_manager = { workspace = true }
 tedge_downloader_ext = { workspace = true }
 tedge_file_system_ext = { workspace = true }
 tedge_health_ext = { workspace = true }
-tedge_http_ext = { workspace = true }
 tedge_log_manager = { workspace = true }
 tedge_mqtt_ext = { workspace = true }
 tedge_script_ext = { workspace = true }
@@ -57,12 +56,12 @@ tracing = { workspace = true }
 assert-json-diff = { workspace = true }
 axum_tls = { workspace = true, features = ["test-helpers"] }
 http-body = { workspace = true }
+mockito = { workspace = true }
 proptest = { workspace = true }
 rcgen = { workspace = true }
 ron = { workspace = true }
 rstest = { workspace = true }
 tedge_actors = { workspace = true, features = ["test-helpers"] }
-tedge_http_ext = { workspace = true, features = ["test_helpers"] }
 tedge_mqtt_ext = { workspace = true, features = ["test-helpers"] }
 tedge_test_utils = { workspace = true }
 tempfile = { workspace = true }

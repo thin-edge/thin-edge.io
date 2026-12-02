@@ -5,7 +5,7 @@
 
 use crate::entity_manager::server::EntityStoreRequest;
 use crate::entity_manager::server::EntityStoreResponse;
-use hyper::StatusCode;
+use reqwest::StatusCode;
 use std::time::Duration;
 use tedge_actors::ChannelError;
 use tedge_actors::ClientMessageBox;
@@ -13,11 +13,6 @@ use tedge_actors::Service;
 use tedge_api::entity::EntityMetadata;
 use tedge_api::http_url::EntityStoreUrls;
 use tedge_api::mqtt_topics::EntityTopicId;
-use tedge_http_ext::HttpError;
-use tedge_http_ext::HttpRequest;
-use tedge_http_ext::HttpRequestBuilder;
-use tedge_http_ext::HttpResponseExt;
-use tedge_http_ext::HttpResult;
 use tracing::warn;
 
 // Without it, a request left unanswered would never be retried, as the HTTP client has no timeout
@@ -41,7 +36,7 @@ pub enum EntityStoreClientError {
     ChannelError(#[from] ChannelError),
 
     #[error(transparent)]
-    HttpError(#[from] HttpError),
+    HttpError(#[from] reqwest::Error),
 
     #[error("Unexpected status {status} returned by the entity store for {url}")]
     UnexpectedStatus { url: String, status: StatusCode },
@@ -64,7 +59,7 @@ pub enum EntityStoreClient {
     /// The store of the main device, reached over its REST API
     Remote {
         urls: EntityStoreUrls,
-        http: ClientMessageBox<HttpRequest, HttpResult>,
+        http: reqwest::Client,
     },
 }
 
@@ -73,11 +68,8 @@ impl EntityStoreClient {
         EntityStoreClient::Local(ClientMessageBox::new(store))
     }
 
-    pub fn remote(urls: EntityStoreUrls, http: &mut impl Service<HttpRequest, HttpResult>) -> Self {
-        EntityStoreClient::Remote {
-            urls,
-            http: ClientMessageBox::new(http),
-        }
+    pub fn remote(urls: EntityStoreUrls, http: reqwest::Client) -> Self {
+        EntityStoreClient::Remote { urls, http }
     }
 
     pub async fn get_with_retries(
@@ -128,14 +120,14 @@ impl EntityStoreClient {
             }
 
             EntityStoreClient::Remote { urls, http } => {
-                let url = urls.for_entity(topic_id);
-                let request = HttpRequestBuilder::get(&url).build()?;
-                let response = http.await_response(request).await??;
-
+                let response = http.get(urls.for_entity(topic_id)).send().await?;
                 match response.status() {
                     StatusCode::NOT_FOUND => Ok(None),
                     status if status.is_success() => Ok(Some(response.json().await?)),
-                    status => Err(EntityStoreClientError::UnexpectedStatus { url, status }),
+                    status => Err(EntityStoreClientError::UnexpectedStatus {
+                        url: response.url().to_string(),
+                        status,
+                    }),
                 }
             }
         }
@@ -145,6 +137,7 @@ impl EntityStoreClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use certificate::CloudHttpConfig;
     use serde_json::json;
     use tedge_actors::test_helpers::FakeServerBox;
     use tedge_actors::Builder;
@@ -152,101 +145,103 @@ mod tests {
     use tedge_actors::Sender;
     use tedge_api::entity::EntityType;
     use tedge_api::http_url::Protocol;
-    use tedge_http_ext::test_helpers::HttpResponseBuilder;
 
     #[tokio::test]
     async fn a_remote_store_returns_the_registration_data() {
-        let (mut client, mut http) = spawn_remote_client();
+        let mut server = mockito::Server::new_async().await;
         let topic_id: EntityTopicId = "device/main/service/collectd".parse().unwrap();
         let expected = EntityMetadata::new(topic_id.clone(), EntityType::Service)
             .with_parent(EntityTopicId::default_main_device());
+        server
+            .mock("GET", "/te/v1/entities/device/main/service/collectd")
+            .with_status(200)
+            .with_body(serde_json::to_string(&expected).unwrap())
+            .create_async()
+            .await;
 
-        let lookup = tokio::spawn(async move { client.get(&topic_id).await });
+        let entity = remote_client(server.host_with_port())
+            .get(&topic_id)
+            .await
+            .unwrap();
 
-        http.recv().await.unwrap();
-        http.send(
-            HttpResponseBuilder::new()
-                .status(200)
-                .json(&expected)
-                .build(),
-        )
-        .await
-        .unwrap();
-
-        assert_eq!(lookup.await.unwrap().unwrap(), Some(expected));
+        assert_eq!(entity, Some(expected));
     }
 
     #[tokio::test]
     async fn a_remote_store_returns_none_for_an_unknown_entity() {
-        let (mut client, mut http) = spawn_remote_client();
+        let mut server = mockito::Server::new_async().await;
         let topic_id: EntityTopicId = "device/main/service/unknown".parse().unwrap();
+        server
+            .mock("GET", "/te/v1/entities/device/main/service/unknown")
+            .with_status(404)
+            .create_async()
+            .await;
 
-        let lookup = tokio::spawn(async move { client.get(&topic_id).await });
-
-        http.recv().await.unwrap();
-        http.send(HttpResponseBuilder::new().status(404).build())
+        let entity = remote_client(server.host_with_port())
+            .get(&topic_id)
             .await
             .unwrap();
 
-        assert_eq!(lookup.await.unwrap().unwrap(), None);
+        assert_eq!(entity, None);
     }
 
     #[tokio::test]
     async fn any_other_status_of_a_remote_store_is_an_error() {
-        let (mut client, mut http) = spawn_remote_client();
+        let mut server = mockito::Server::new_async().await;
         let topic_id: EntityTopicId = "device/main/service/collectd".parse().unwrap();
+        server
+            .mock("GET", "/te/v1/entities/device/main/service/collectd")
+            .with_status(500)
+            .create_async()
+            .await;
 
-        let lookup = tokio::spawn(async move { client.get(&topic_id).await });
+        let entity = remote_client(server.host_with_port()).get(&topic_id).await;
 
-        http.recv().await.unwrap();
-        http.send(HttpResponseBuilder::new().status(500).build())
-            .await
-            .unwrap();
-
-        assert!(lookup.await.unwrap().is_err());
+        assert!(entity.is_err());
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test]
     async fn a_failed_lookup_is_retried_until_it_succeeds() {
-        let (mut client, mut http) = spawn_remote_client();
+        let mut server = mockito::Server::new_async().await;
         let topic_id: EntityTopicId = "device/main/service/collectd".parse().unwrap();
         let expected = EntityMetadata::new(topic_id.clone(), EntityType::Service)
             .with_parent(EntityTopicId::default_main_device());
+        let failure = server
+            .mock("GET", "/te/v1/entities/device/main/service/collectd")
+            .with_status(500)
+            .create_async()
+            .await;
+        server
+            .mock("GET", "/te/v1/entities/device/main/service/collectd")
+            .with_status(200)
+            .with_body(serde_json::to_string(&expected).unwrap())
+            .create_async()
+            .await;
 
-        let lookup = tokio::spawn(async move { client.get_with_retries(&topic_id).await });
-
-        http.recv().await.unwrap();
-        http.send(HttpResponseBuilder::new().status(500).build())
+        let entity = remote_client(server.host_with_port())
+            .get_with_retries(&topic_id)
             .await
             .unwrap();
-        http.recv().await.unwrap();
-        http.send(
-            HttpResponseBuilder::new()
-                .status(200)
-                .json(&expected)
-                .build(),
-        )
-        .await
-        .unwrap();
 
-        assert_eq!(lookup.await.unwrap().unwrap(), Some(expected));
+        failure.assert_async().await;
+        assert_eq!(entity, Some(expected));
     }
 
     #[tokio::test(start_paused = true)]
     async fn a_lookup_gives_up_after_the_last_retry() {
-        let (mut client, mut http) = spawn_remote_client();
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let topic_id: EntityTopicId = "device/main/service/collectd".parse().unwrap();
+        let start = tokio::time::Instant::now();
 
-        let lookup = tokio::spawn(async move { client.get_with_retries(&topic_id).await });
+        let entity = remote_client(server.local_addr().unwrap().to_string())
+            .get_with_retries(&topic_id)
+            .await;
 
-        for _ in 0..=RETRY_DELAYS.len() {
-            http.recv().await.unwrap();
-            http.send(HttpResponseBuilder::new().status(500).build())
-                .await
-                .unwrap();
-        }
-
-        assert!(lookup.await.unwrap().is_err());
+        assert!(matches!(
+            entity,
+            Err(EntityStoreClientError::Timeout { .. })
+        ));
+        assert!(start.elapsed() >= RETRY_DELAYS.iter().sum::<Duration>());
     }
 
     #[tokio::test]
@@ -304,27 +299,28 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_store_that_never_answers_times_out() {
-        let (mut client, mut http) = spawn_remote_client();
+        // accept() is never called: the client still connects, but nothing reads or answers its request
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let topic_id: EntityTopicId = "device/main/service/collectd".parse().unwrap();
 
-        let lookup = tokio::spawn(async move { client.get(&topic_id).await });
-
-        // The request is received, but left unanswered
-        http.recv().await.unwrap();
+        let entity = remote_client(server.local_addr().unwrap().to_string())
+            .get(&topic_id)
+            .await;
 
         assert!(matches!(
-            lookup.await.unwrap(),
+            entity,
             Err(EntityStoreClientError::Timeout { .. })
         ));
     }
 
-    fn spawn_remote_client() -> (EntityStoreClient, FakeServerBox<HttpRequest, HttpResult>) {
-        let mut http = FakeServerBox::builder();
-        let client = EntityStoreClient::remote(
-            EntityStoreUrls::new("127.0.0.1:8000".into(), Protocol::Http),
-            &mut http,
-        );
-        (client, http.build())
+    fn remote_client(authority: String) -> EntityStoreClient {
+        EntityStoreClient::remote(
+            EntityStoreUrls::new(authority.into(), Protocol::Http),
+            CloudHttpConfig::test_value()
+                .client_builder()
+                .build()
+                .unwrap(),
+        )
     }
 
     fn spawn_local_client() -> (
