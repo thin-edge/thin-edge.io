@@ -149,9 +149,9 @@ impl Connection {
         let (error_sender, error_receiver) = mpsc::unbounded();
         let (pub_done_sender, pub_done_receiver) = oneshot::channel();
         let subscriptions = Arc::new(Mutex::new(config.subscriptions.clone()));
-        let (received_sender, mqtt_client, event_loop) =
+        let (received_receiver, mqtt_client, event_loop) =
             Connection::open(config, error_sender.clone(), subscriptions.clone()).await?;
-        let received_receiver = received_sender.receiver();
+        let received_sender = received_receiver.sender();
         let permits = Arc::new(Semaphore::new(1));
         let permit = permits.clone().acquire_owned().await.unwrap();
         let pub_count = Arc::new(AtomicUsize::new(0));
@@ -199,7 +199,7 @@ impl Connection {
         config: &Config,
         mut error_sender: mpsc::UnboundedSender<MqttError>,
         subscriptions: Arc<Mutex<TopicFilter>>,
-    ) -> Result<(SubChannelSender, AsyncClient, EventLoop), MqttError> {
+    ) -> Result<(SubChannelReceiver, AsyncClient, EventLoop), MqttError> {
         const INSECURE_MQTT_PORT: u16 = 1883;
         const SECURE_MQTT_PORT: u16 = 8883;
 
@@ -214,9 +214,10 @@ impl Connection {
         mqtt_options.set_manual_acks(true);
 
         let (mqtt_client, mut event_loop) = AsyncClient::new(mqtt_options, config.queue_capacity);
-        let message_sender = SubChannelSender::new(mqtt_client.clone())
+        let message_receiver = SubChannelReceiver::new(mqtt_client.clone())
             .with_max_inflight(config.queue_capacity)
             .with_max_packet_size(config.max_packet_size);
+        let message_sender = message_receiver.sender();
 
         info!(target: "MQTT",
             "Connecting to broker: host={}:{}, session_name={:?}",
@@ -298,7 +299,7 @@ impl Connection {
             }
         }
 
-        Ok((message_sender, mqtt_client, event_loop))
+        Ok((message_receiver, mqtt_client, event_loop))
     }
 
     #[allow(clippy::too_many_arguments)]

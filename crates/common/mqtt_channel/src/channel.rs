@@ -40,11 +40,48 @@ impl PubChannel for mpsc::UnboundedSender<MqttMessage> {}
 ///
 /// QoS 0 messages are dropped if more than max_inflight messages are pending.
 pub struct SubChannelReceiver {
+    max_packet_size: Option<usize>,
     queue: Arc<MessageChannel>,
     source: AsyncClient,
 }
 
 impl SubChannelReceiver {
+    pub fn new(source: AsyncClient) -> Self {
+        let queue = MessageChannel::new();
+        SubChannelReceiver {
+            max_packet_size: None,
+            queue: Arc::new(queue),
+            source,
+        }
+    }
+
+    pub fn with_max_inflight(self, max_inflight: usize) -> Self {
+        match Arc::try_unwrap(self.queue) {
+            Ok(queue) => Self {
+                queue: Arc::new(queue.with_max_inflight(max_inflight)),
+                ..self
+            },
+            Err(queue) => {
+                warn!(target: "MQTT", "Cannot update input message queue size after connection");
+                Self { queue, ..self }
+            }
+        }
+    }
+
+    pub fn with_max_packet_size(self, size: usize) -> Self {
+        Self {
+            max_packet_size: Some(size),
+            ..self
+        }
+    }
+    pub fn sender(&self) -> SubChannelSender {
+        SubChannelSender {
+            max_packet_size: self.max_packet_size,
+            sender: self.queue.clone(),
+            source: self.source.clone(),
+        }
+    }
+
     pub async fn next(&mut self) -> Option<MqttMessage> {
         let message = self.queue.recv().await?;
         let _ = self.source.ack(&message).await;
@@ -66,49 +103,13 @@ impl SubChannel for mpsc::Receiver<MqttMessage> {
     }
 }
 
-pub(crate) struct SubChannelSender {
+pub struct SubChannelSender {
     max_packet_size: Option<usize>,
     sender: Arc<MessageChannel>,
     source: AsyncClient,
 }
 
 impl SubChannelSender {
-    pub fn new(source: AsyncClient) -> Self {
-        let sender = MessageChannel::new();
-        SubChannelSender {
-            max_packet_size: None,
-            sender: Arc::new(sender),
-            source,
-        }
-    }
-
-    pub fn with_max_inflight(self, max_inflight: usize) -> Self {
-        match Arc::try_unwrap(self.sender) {
-            Ok(sender) => Self {
-                sender: Arc::new(sender.with_max_inflight(max_inflight)),
-                ..self
-            },
-            Err(sender) => {
-                warn!(target: "MQTT", "Cannot update input message queue size after connection");
-                Self { sender, ..self }
-            }
-        }
-    }
-
-    pub fn with_max_packet_size(self, size: usize) -> Self {
-        Self {
-            max_packet_size: Some(size),
-            ..self
-        }
-    }
-
-    pub fn receiver(&self) -> SubChannelReceiver {
-        SubChannelReceiver {
-            queue: self.sender.clone(),
-            source: self.source.clone(),
-        }
-    }
-
     pub async fn send(&self, message: Publish) {
         if self
             .max_packet_size
