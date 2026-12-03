@@ -257,12 +257,18 @@ impl EntityStoreServer {
         }
     }
 
-    async fn process_entity_data(
+    pub(crate) async fn process_entity_data(
         &mut self,
         topic_id: EntityTopicId,
         channel: Channel,
         message: MqttMessage,
     ) -> Result<(), entity_store::Error> {
+        // Clearing data of an unknown entity is a no-op.
+        // This includes the echo of the clear messages published by `deregister_entity`.
+        if message.payload().is_empty() && self.entity_store.get(&topic_id).is_none() {
+            return Ok(());
+        }
+
         // if the target entity is unregistered, try to register it first using auto-registration
         if self.entity_store.get(&topic_id).is_none()
             && self.config.entity_auto_register
