@@ -300,8 +300,6 @@ Parameter values can be used to parameterize the following parts of a flow:
   - `output.mqtt.topic` 
   - `output.file.path` 
 
-The `format` of a file output cannot be set by a parameter: it only takes a literal value.
-
 :::note
 Substitution rules differ slightly when applied to `config` objects compared to topics, commands, paths and intervals.
 
@@ -508,7 +506,6 @@ As the file is replaced by writing a temporary file in the same directory and re
 - the file is re-created on each write,
   so any custom ownership or permissions applied to an existing file are not preserved
 - processes which keep the file open (e.g. `tail -f`) continue to read the previous version of the file
-- the path must not be a symbolic link, as symbolic links are not supported by the `bytes` format
 
 The `bytes` format is intended for outputs which are written occasionally, such as periodic exports.
 It is not suited to high-rate message outputs, as each write creates a temporary file and renames it.
