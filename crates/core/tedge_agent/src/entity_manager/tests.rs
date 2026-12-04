@@ -20,6 +20,7 @@ use tedge_api::entity::EntityMetadata;
 use tedge_api::entity::EntityType;
 use tedge_api::entity_store::EntityRegistrationMessage;
 use tedge_api::entity_store::EntityTwinMessage;
+use tedge_api::mqtt_topics::Channel;
 use tedge_api::mqtt_topics::EntityTopicId;
 use tedge_mqtt_ext::test_helpers::assert_received_contains_str;
 use tedge_mqtt_ext::MqttMessage;
@@ -467,6 +468,44 @@ async fn deregistering_entity_clears_the_retained_config_topic() {
             MqttMessage::from(("te/device/child0///config", "")).with_retain()
         ])
         .await;
+}
+
+#[tokio::test]
+async fn clearing_data_of_a_deregistered_entity_is_a_no_op() {
+    let handle = entity::server("device-under-test");
+    let mut entity_store = handle.entity_store;
+
+    entity::create_entity(
+        &mut entity_store,
+        "device/child0//",
+        EntityType::ChildDevice,
+        None,
+    )
+    .await
+    .unwrap();
+    entity::delete_entity(&mut entity_store, "device/child0//")
+        .await
+        .unwrap();
+
+    // The clear messages published on deregistration are received back by the agent
+    let topic_id: EntityTopicId = "device/child0//".parse().unwrap();
+    for (topic, channel) in [
+        (
+            "te/device/child0///twin/name",
+            Channel::EntityTwinData {
+                fragment_key: "name".to_string(),
+            },
+        ),
+        ("te/device/child0///config", Channel::Config),
+    ] {
+        let clear_msg = MqttMessage::from((topic, "")).with_retain();
+        entity_store
+            .process_entity_data(topic_id.clone(), channel, clear_msg)
+            .await
+            .unwrap_or_else(|err| panic!("Clearing {topic} failed with: {err}"));
+    }
+
+    assert!(entity_store.get(&topic_id).is_none());
 }
 
 proptest! {
