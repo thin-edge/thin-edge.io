@@ -20,6 +20,7 @@ prettyplease = { workspace = true }
 # span-locations makes Span::start()/end() available so tests can assert
 # that generated tokens point back at the macro input
 proc-macro2 = { workspace = true, features = ["span-locations"] }
+rstest = { workspace = true }
 
 [lints]
 workspace = true
