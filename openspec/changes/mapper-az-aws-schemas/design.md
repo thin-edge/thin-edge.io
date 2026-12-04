@@ -30,17 +30,34 @@ Constraints:
 
 ## Decisions
 
-### Each schema inlines its own `device` table
+### The cloud schemas share one `device` group
 
-`AzMapperConfig` and `AwsMapperConfig` each declare `device.{id, key_path, cert_path, csr_path, key_uri, key_pin}` inline,
-with the same attributes as `C8yMapperConfig`'s `device` table:
-`id` defaults first to the common name of the mapper's own `device.cert_path` certificate (`from_key_via`, `certificate_common_name`), then to root `device.id` (`from_root`);
-the three paths default from the root `device.*` paths.
+A new `CloudDevice` schema in `device.rs` holds `id, key_path, cert_path, csr_path, key_uri, key_pin`,
+moved unchanged from `C8yMapperConfig`'s `device` table,
+and `C8yMapperConfig`, `AzMapperConfig` and `AwsMapperConfig` mount it with `device: extern CloudDevice`, as the prototype's `shared::MapperDeviceConfig` does.
+The c8y schema moves onto it first, in its own behaviour-neutral commit, so the c8y parity tests show that the move changes nothing.
+`id` keeps its two sources: the common name of this mapper's `device.cert_path` (`from_key_via`, written relative to the group as `cert_path`, which the mount remaps), then root `device.id` (`from_root`, not remapped).
+The engine's `extern` tests cover `from_key_via`, `from_key` and `from_root` inside a group, but not a multi-source default, so a test for that comes with the move.
 
-The engine supports `extern` groups, and the prototype shares one `MapperDevice` group between schemas.
-It is not used here because the examples differ per cloud (aws's `device.key_uri` example is `pkcs11:model=PKCS%2315%20emulated`, c8y's and az's are `pkcs11:token=my-pkcs11-token;object=my-key`),
-and the docs-and-examples parity test compares them key by key.
-A shared group would need an example override mechanism the engine does not have, for six keys.
+The three legacy tables differ only in one example: aws's `device.key_uri` example is `pkcs11:model=PKCS%2315%20emulated`, c8y's and az's are `pkcs11:token=my-pkcs11-token;object=my-key`.
+That affects docs, not behaviour, so the group uses the c8y example and the docs parity test lists `aws.device.key_uri`'s example as an accepted difference.
+
+The generic `MapperConfig` keeps its own `device` table.
+Its keys differ (it has `device.root_cert_path` and no `csr_path`, `key_uri` or `key_pin`),
+its paths are relative to the mapper directory,
+and its key set is pinned to the custom mapper runtime's `custom_mapper_schema_keys()`.
+
+### `device.id` differences from `tedge_config` are pinned, not hidden
+
+`tedge_config` computes `<cloud>.device.id` as: common name of the cloud's own certificate, else explicit `<cloud>.device.id`, else the explicit root `device.id` from the file (not the root certificate's common name), else an error naming `device.id`.
+The shared group computes: explicit `<cloud>.device.id`, else the common name of the cloud's own certificate, else root `device.id` as the facet root table resolves it (explicit, else root certificate common name), else unset.
+A `tedge` binary built from `main` confirms three differences, and the existing parity tests miss two of them because `read_legacy` maps errors to `None`:
+
+- an explicit `<cloud>.device.id` beats a readable certificate (already pinned for c8y);
+- when the cloud's own certificate is missing or corrupt, the facet engine falls back to the root certificate's common name, while `tedge_config` fails;
+- with no certificate and no id, `tedge_config` fails with a hint to run `tedge cert create --device-id`, while the facet engine reports the key as not set.
+
+Each gets a test named `..._unlike_tedge_config` for every cloud, so that plan step 7 has to decide on them on purpose.
 
 ### `TimeFormat` uses a string proxy
 
@@ -127,6 +144,8 @@ The cross-engine write tests in `crates/core/tedge/tests/main.rs` gain `az` and 
 - [Duplicated model type `TimeFormat` drifts from `tedge_utils`] → Pinned by the parity test until plan step 14 deletes the copy.
 
 ## Open Questions
+
+- Should the shared `device.id` match `tedge_config` when the cloud's own certificate is missing or corrupt (fail rather than fall back to the root certificate)? The facet behaviour is more forgiving, but it lets a mapper connect with an id that does not match the certificate it presents.
 
 - In plan step 9, should a build without a cloud's feature still route that cloud's legacy keys (`az.*`) to a schema, which would mean the legacy `az.*` keys keep working only if the schema is compiled in regardless of the feature?
 - What binary-size delta is acceptable for plan step 7 to open? The plan defers it to the team; this change provides the numbers, not the threshold.
