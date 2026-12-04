@@ -1105,6 +1105,76 @@ fn builtin_workflows_are_valid_operation_workflows() {
 }
 
 #[tokio::test]
+async fn a_shell_command_failure_reason_is_kept_when_its_job_files_cannot_be_removed() {
+    let TestHandler {
+        mut mqtt_box,
+        mut script_box,
+        mut actor_handle,
+        ..
+    } = spawn_workflow_actor(
+        Arc::new(TempTedgeDir::new()),
+        "device/main//",
+        vec![(
+            "shell_execute.toml".to_string(),
+            include_str!("../resources/shell_execute.toml").to_string(),
+        )],
+        FakeEntityStore::Entities(vec![]),
+    )
+    .await
+    .unwrap();
+
+    mqtt_box
+        .send(MqttMessage::new(
+            &Topic::new_unchecked("te/device/main///cmd/shell_execute/1"),
+            r#"{"status":"init","command":"exit 3"}"#,
+        ))
+        .await
+        .unwrap();
+
+    let RequestEnvelope {
+        request,
+        mut reply_to,
+    } = recv_or_fail_on_actor_exit(&mut script_box, &mut actor_handle, "execute request")
+        .await
+        .expect("execute request expected");
+    assert_eq!(request.args[0], "execute");
+    reply_to.send(Ok(script_output(0, ""))).await.unwrap();
+
+    let RequestEnvelope {
+        request,
+        mut reply_to,
+    } = recv_or_fail_on_actor_exit(&mut script_box, &mut actor_handle, "collect request")
+        .await
+        .expect("collect request expected");
+    assert_eq!(request.args, ["collect", "--keep", "--cmd-id", "1"]);
+    reply_to
+        .send(Ok(script_output(
+            3,
+            ":::begin-tedge:::\n{\"result\":\"\",\"reason\":\"Command returned exit code 3\"}\n:::end-tedge:::\n",
+        )))
+        .await
+        .unwrap();
+
+    let RequestEnvelope {
+        request,
+        mut reply_to,
+    } = recv_or_fail_on_actor_exit(&mut script_box, &mut actor_handle, "remove request")
+        .await
+        .expect("remove request expected");
+    assert_eq!(request.args, ["remove", "--cmd-id", "1"]);
+    reply_to.send(Ok(script_output(1, ""))).await.unwrap();
+
+    let payload = recv_command_state_with_status(
+        &mut mqtt_box,
+        &mut actor_handle,
+        "te/device/main///cmd/shell_execute/1",
+        "failed",
+    )
+    .await;
+    assert_eq!(payload["reason"], json!("Command returned exit code 3"));
+}
+
+#[tokio::test]
 async fn an_elevated_script_is_launched_through_sudo() {
     let tmp_dir = Arc::new(TempTedgeDir::new());
     let TestHandler {
