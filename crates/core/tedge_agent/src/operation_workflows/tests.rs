@@ -1,3 +1,5 @@
+use crate::entity_manager::server::EntityStoreRequest;
+use crate::entity_manager::server::EntityStoreResponse;
 use crate::operation_workflows::builder::DownloaderRequest;
 use crate::operation_workflows::builder::DownloaderResult;
 use crate::operation_workflows::builder::UploaderRequest;
@@ -41,8 +43,6 @@ use tedge_api::commands::SoftwareRequestResponseSoftwareList;
 use tedge_api::commands::SoftwareUpdateCommandPayload;
 use tedge_api::entity::EntityMetadata;
 use tedge_api::entity::EntityType;
-use tedge_api::http_url::EntityStoreUrls;
-use tedge_api::http_url::Protocol;
 use tedge_api::mqtt_topics::EntityTopicId;
 use tedge_api::mqtt_topics::MqttSchema;
 use tedge_api::mqtt_topics::OperationType;
@@ -62,9 +62,6 @@ use tedge_config::SudoCommandBuilder;
 use tedge_config::SudoResolution;
 use tedge_downloader_ext::DownloadResponse;
 use tedge_file_system_ext::FsWatchEvent;
-use tedge_http_ext::test_helpers::HttpResponseBuilder;
-use tedge_http_ext::HttpRequest;
-use tedge_http_ext::HttpResult;
 use tedge_mqtt_ext::test_helpers::assert_received_contains_str;
 use tedge_mqtt_ext::MqttMessage;
 use tedge_mqtt_ext::Topic;
@@ -2336,43 +2333,38 @@ struct TestHandler {
     >,
 }
 
-/// A fake entity store, answering the entity lookups of the workflow actor over HTTP
+/// A fake entity store, answering the entity lookups of the workflow actor
 enum FakeEntityStore {
-    /// Serve the given entities, answering `404` for any other
+    /// Serve the given entities, answering `None` for any other
     Entities(Vec<EntityMetadata>),
-    /// Answer `500` to every request, as an entity store that cannot be queried
+    /// Fail every lookup, as an entity store that cannot be queried
     Failing,
     FailingOnce(Vec<EntityMetadata>),
     Unresponsive,
 }
 
 impl FakeEntityStore {
-    async fn serve(self, mut http: FakeServerBox<HttpRequest, HttpResult>) {
+    async fn serve(self, mut store: FakeServerBox<EntityStoreRequest, EntityStoreResponse>) {
         let mut failed_once = false;
-        while let Some(request) = http.recv().await {
+        while let Some(EntityStoreRequest::Get(target)) = store.recv().await {
             let response = match &self {
                 FakeEntityStore::Unresponsive => continue,
-                FakeEntityStore::Failing => HttpResponseBuilder::new().status(500).build(),
+                // Any response other than `Get` fails the lookup
+                FakeEntityStore::Failing => EntityStoreResponse::Ok,
                 FakeEntityStore::FailingOnce(_) if !failed_once => {
                     failed_once = true;
-                    HttpResponseBuilder::new().status(500).build()
+                    EntityStoreResponse::Ok
                 }
                 FakeEntityStore::Entities(entities) | FakeEntityStore::FailingOnce(entities) => {
-                    let target = request
-                        .uri()
-                        .path()
-                        .strip_prefix("/te/v1/entities/")
-                        .and_then(|path| path.parse::<EntityTopicId>().ok());
-                    match entities
-                        .iter()
-                        .find(|entity| Some(&entity.topic_id) == target.as_ref())
-                    {
-                        Some(entity) => HttpResponseBuilder::new().status(200).json(entity).build(),
-                        None => HttpResponseBuilder::new().status(404).build(),
-                    }
+                    EntityStoreResponse::Get(
+                        entities
+                            .iter()
+                            .find(|entity| entity.topic_id == target)
+                            .cloned(),
+                    )
                 }
             };
-            if http.send(response).await.is_err() {
+            if store.send(response).await.is_err() {
                 break;
             }
         }
@@ -2437,7 +2429,8 @@ async fn spawn_workflow_actor_with_sudo(
         RequestEnvelope<UploaderRequest, UploaderResult>,
         NoMessage,
     > = SimpleMessageBoxBuilder::new("Uploader", 5);
-    let mut http_builder = FakeServerBox::<HttpRequest, HttpResult>::builder();
+    let mut entity_store_builder =
+        FakeServerBox::<EntityStoreRequest, EntityStoreResponse>::builder();
 
     let tmp_path = tmp_dir.path();
     let config_root = TedgePaths::from_root_with_defaults(tmp_path, "", "");
@@ -2468,10 +2461,7 @@ async fn spawn_workflow_actor_with_sudo(
         capabilities: Capabilities::default(),
         sudo,
     };
-    let entity_store_client = EntityStoreClient::remote(
-        EntityStoreUrls::new("127.0.0.1:8000".into(), Protocol::Http),
-        &mut http_builder,
-    );
+    let entity_store_client = EntityStoreClient::local(&mut entity_store_builder);
     let mut workflow_actor_builder = WorkflowActorBuilder::new(
         config,
         &mut mqtt_builder,
@@ -2500,7 +2490,7 @@ async fn spawn_workflow_actor_with_sudo(
     let inotify_box = inotify_builder.build().with_timeout(TEST_TIMEOUT_MS);
     let script_box = script_builder.build().with_timeout(TEST_TIMEOUT_MS);
 
-    tokio::spawn(entity_store.serve(http_builder.build()));
+    tokio::spawn(entity_store.serve(entity_store_builder.build()));
 
     let workflow_actor = workflow_actor_builder.build();
     let tmp_dir_guard = Arc::clone(&tmp_dir);
