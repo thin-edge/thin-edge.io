@@ -21,7 +21,7 @@ Untagged rules apply to every change.
 - Run `just check` (clippy plus dependency checks) before pushing.
   `clippy.toml` forbids some types and methods; read the `reason` instead of suppressing the lint.
   For example, `reqwest::Client::new` and `reqwest::Client::builder` are banned
-  because they ignore the configured root certificates; use `certificate::CloudRootCerts`.
+  because they ignore the configured root certificates; use `certificate::CloudHttpConfig`.
 - Workspace crates take `version`, `edition`, `license` and dependency versions from the workspace
   (`{ workspace = true }`) and set `[lints] workspace = true`.
 - Use inline format arguments: `format!("{key}")`, not `format!("{}", key)`.
