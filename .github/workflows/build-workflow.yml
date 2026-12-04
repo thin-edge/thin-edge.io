@@ -217,11 +217,10 @@ jobs:
           field: "workspace.package.rust-version"
 
       # Install nfpm used to for linux packaging
-      - uses: actions/setup-go@v7
-        with:
-          go-version: 'stable'
-          cache: false
-      - run: go install github.com/goreleaser/nfpm/v2/cmd/nfpm@latest
+      - name: Install nfpm
+        run: |
+          ci/install_nfpm.sh "$HOME/.local/bin"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
       - uses: taiki-e/install-action@just
       - name: build
@@ -621,11 +620,10 @@ jobs:
         with:
           python-version-file: 'tests/.python-version'
       # Install nfpm used to for linux packaging
-      - uses: actions/setup-go@v7
-        with:
-          go-version: 'stable'
-          cache: false
-      - run: go install github.com/goreleaser/nfpm/v2/cmd/nfpm@latest
+      - name: Install nfpm
+        run: |
+          ci/install_nfpm.sh "$HOME/.local/bin"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       - uses: taiki-e/install-action@just
       - name: Build virtual packages
         run: just release-linux-virtual
