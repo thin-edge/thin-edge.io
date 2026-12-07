@@ -19,6 +19,7 @@ use tedge_flows::JsonValue;
 use tedge_mqtt_ext::MqttMessage;
 use thiserror::Error;
 use tracing::debug;
+use tracing::info;
 
 #[derive(Error, Debug, Clone, PartialEq, Eq)]
 #[error("Invalid external ID: {external_id} contains invalid character: {invalid_char}")]
@@ -46,9 +47,6 @@ pub enum Error {
 
     #[error("Updating the entity type of {0} is not supported")]
     InvalidEntityTypeUpdate(EntityTopicId),
-
-    #[error("Updating the twin data of {0} with a registration message is not supported")]
-    InvalidEntityTwinUpdate(EntityTopicId),
 
     #[error("Updating the parent of the main device is not supported")]
     InvalidMainDeviceParentUpdate,
@@ -299,7 +297,9 @@ impl EntityCache {
         let mut merged_twin_data = existing_entity.twin_data.clone();
         merged_twin_data.extend(entity.twin_data);
         if merged_twin_data != existing_entity.twin_data {
-            return Err(Error::InvalidEntityTwinUpdate(topic_id.clone()));
+            info!(
+                "Twin data in the registration message of {topic_id} is ignored for an already registered entity, as twin values are applied from the twin topics"
+            );
         }
 
         let updated_entity = EntityMetadata {
@@ -698,7 +698,7 @@ mod tests {
     }
 
     #[test]
-    fn main_device_twin_update_with_reg_message_not_supported() {
+    fn main_device_twin_update_with_reg_message_is_ignored() {
         let mut cache = new_entity_cache();
 
         let res = cache.upsert(
@@ -709,7 +709,7 @@ mod tests {
             .with_twin_fragment("new".to_string(), "fragment".into()),
         );
 
-        assert_matches!(res, Err(Error::InvalidEntityTwinUpdate(_)));
+        assert_matches!(res, Ok(UpdateOutcome::Unchanged));
     }
 
     #[test]
