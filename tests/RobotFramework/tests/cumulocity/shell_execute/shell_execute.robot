@@ -230,6 +230,17 @@ Rebooting the device from a command is reported with the result set by the comma
     ...    Execute Command    rm -f /etc/sudoers.d/tedge-shell-execute
     ...    AND    Get Logs
 
+Stopping tedge-agent while collecting the outcome of a command reports that outcome
+    [Documentation]    systemd also kills the collect script when the agent stops, e.g. on a reboot
+    ...    started by the command, which must not fail the command.
+    ...    See https://github.com/thin-edge/thin-edge.io/issues/4445
+    ...    Whether the stopping agent handles the end of the killed script is a race,
+    ...    hence the scenario is repeated.
+    [Tags]    \#4445
+    FOR    ${i}    IN RANGE    3
+        Stop tedge-agent While Collecting A Command Outcome    local-4445-${i}
+    END
+
 Restarting tedge-agent from a command is reported with the failure set by the command
     ${operation}=    Cumulocity.Execute Shell Command
     ...    text=tedge-shell-plugin set-result --outcome failed --reason 'Failed to do something' && sudo tedge service restart tedge-agent
@@ -249,3 +260,32 @@ Custom Setup
     ${DEVICE_SN}=    Setup
     Set Test Variable    $DEVICE_SN
     Device Should Exist    ${DEVICE_SN}
+
+Stop tedge-agent While Collecting A Command Outcome
+    [Documentation]    The command leaves a process holding the lock of its job files,
+    ...    to keep the collect script waiting until the agent is stopped.
+    ...    The collect script is only started once the command has completed,
+    ...    so the command gives this process time to wait for the lock before completing.
+    [Arguments]    ${cmd_id}
+    VAR    ${topic}=    te/device/main///cmd/shell_execute/${cmd_id}
+    # Expanded on the device by the shell running the command, which is given its id by the plugin
+    VAR    ${lock}=    $(tedge config get data.path)/tedge-shell-plugin/$SHELL_EXECUTE_CMD_ID/lock
+    Execute Command
+    ...    cmd=tedge mqtt pub --retain ${topic} '{"status":"init","command":"lock=${lock}; echo started; setsid flock $lock sleep 300 >/dev/null 2>&1 & sleep 1"}'
+    Should Have MQTT Messages    ${topic}    message_contains="status":"collect"
+    # The [t] keeps pgrep from matching the shell running this very command line
+    Execute Command
+    ...    timeout 30 sh -c 'until pgrep -f "[t]edge-shell-plugin collect --keep --cmd-id ${cmd_id}"; do sleep 0.5; done'
+    Execute Command
+    ...    flock -n "$(tedge config get data.path)/tedge-shell-plugin/${cmd_id}/lock" true
+    ...    exp_exit_code=1
+    Restart Service    tedge-agent
+    ${messages}=    Should Have MQTT Messages
+    ...    ${topic}
+    ...    message_pattern=.*"status":"(successful|failed)".*
+    ...    timeout=60
+    Should Contain    ${messages[0]}    "status":"successful"
+    Should Contain    ${messages[0]}    started
+    # Kept by the collect step, then removed by the next step
+    Execute Command    test ! -e "$(tedge config get data.path)/tedge-shell-plugin/${cmd_id}"
+    Execute Command    tedge mqtt pub --retain ${topic} ''
