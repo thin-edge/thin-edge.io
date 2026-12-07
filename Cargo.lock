@@ -389,7 +389,7 @@ dependencies = [
 
 [[package]]
 name = "aws_mapper_ext"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "assert-json-diff",
  "assert_matches",
@@ -574,7 +574,7 @@ dependencies = [
 
 [[package]]
 name = "axum_tls"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "anyhow",
  "assert_matches",
@@ -600,7 +600,7 @@ dependencies = [
 
 [[package]]
 name = "az_mapper_ext"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "tedge_api",
  "tedge_config",
@@ -684,7 +684,7 @@ checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
 
 [[package]]
 name = "batcher"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "async-trait",
  "tedge_actors",
@@ -873,7 +873,7 @@ dependencies = [
 
 [[package]]
 name = "c8y-firmware-plugin"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "anyhow",
  "c8y_firmware_manager",
@@ -890,7 +890,7 @@ dependencies = [
 
 [[package]]
 name = "c8y-remote-access-plugin"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "async-compat",
  "async-http-proxy",
@@ -926,7 +926,7 @@ dependencies = [
 
 [[package]]
 name = "c8y_api"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "anyhow",
  "assert-json-diff",
@@ -961,7 +961,7 @@ dependencies = [
 
 [[package]]
 name = "c8y_auth_proxy"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -997,7 +997,7 @@ dependencies = [
 
 [[package]]
 name = "c8y_firmware_manager"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "assert-json-diff",
  "assert_matches",
@@ -1022,7 +1022,7 @@ dependencies = [
 
 [[package]]
 name = "c8y_http_proxy"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "anyhow",
  "c8y_api",
@@ -1044,7 +1044,7 @@ dependencies = [
 
 [[package]]
 name = "c8y_mapper_ext"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "anyhow",
  "assert-json-diff",
@@ -1113,7 +1113,7 @@ dependencies = [
 
 [[package]]
 name = "certificate"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "anyhow",
  "asn1-rs 0.7.2",
@@ -1259,7 +1259,7 @@ checksum = "1c133bc6a41be0d194c306b5506d15e6feeea7b1d6604bd3f8310dfb2ca96486"
 
 [[package]]
 name = "clock"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "mockall",
  "time",
@@ -1291,7 +1291,7 @@ dependencies = [
 
 [[package]]
 name = "collectd_ext"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "anyhow",
  "assert_matches",
@@ -1820,7 +1820,7 @@ checksum = "1435fa1053d8b2fbbe9be7e97eca7f33d37b28409959813daefc1446a14247f1"
 
 [[package]]
 name = "download"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "anyhow",
  "axum 0.8.9",
@@ -2186,7 +2186,7 @@ dependencies = [
 
 [[package]]
 name = "flockfile"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "assert_matches",
  "nix",
@@ -3059,7 +3059,7 @@ dependencies = [
 
 [[package]]
 name = "json-writer"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "anyhow",
  "serde_json",
@@ -3366,7 +3366,7 @@ dependencies = [
 
 [[package]]
 name = "mqtt_channel"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -3386,7 +3386,7 @@ dependencies = [
 
 [[package]]
 name = "mqtt_tests"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "anyhow",
  "backoff",
@@ -3891,7 +3891,7 @@ checksum = "b4596b6d070b27117e987119b4dac604f3c58cfb0b191112e24771b2faeac1a6"
 
 [[package]]
 name = "plugin_sm"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -5394,7 +5394,7 @@ dependencies = [
 
 [[package]]
 name = "tedge"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "anstyle",
  "anyhow",
@@ -5482,7 +5482,7 @@ dependencies = [
 
 [[package]]
 name = "tedge-agent"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "anyhow",
  "assert-json-diff",
@@ -5539,7 +5539,7 @@ dependencies = [
 
 [[package]]
 name = "tedge-apt-plugin"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "clap",
  "csv",
@@ -5553,7 +5553,7 @@ dependencies = [
 
 [[package]]
 name = "tedge-file-config-plugin"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "anyhow",
  "assert_cmd",
@@ -5574,7 +5574,7 @@ dependencies = [
 
 [[package]]
 name = "tedge-file-log-plugin"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "anyhow",
  "assert_cmd",
@@ -5600,7 +5600,7 @@ dependencies = [
 
 [[package]]
 name = "tedge-flows-plugin"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "camino",
  "clap",
@@ -5619,7 +5619,7 @@ dependencies = [
 
 [[package]]
 name = "tedge-mapper"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "anyhow",
  "assert_matches",
@@ -5671,7 +5671,7 @@ dependencies = [
 
 [[package]]
 name = "tedge-p11"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "anyhow",
  "asn1-rs 0.7.2",
@@ -5692,7 +5692,7 @@ dependencies = [
 
 [[package]]
 name = "tedge-p11-server"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "anyhow",
  "camino",
@@ -5713,7 +5713,7 @@ dependencies = [
 
 [[package]]
 name = "tedge-shell-plugin"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "anyhow",
  "assert_cmd",
@@ -5735,7 +5735,7 @@ dependencies = [
 
 [[package]]
 name = "tedge-watchdog"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -5755,7 +5755,7 @@ dependencies = [
 
 [[package]]
 name = "tedge-write"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "anyhow",
  "camino",
@@ -5770,7 +5770,7 @@ dependencies = [
 
 [[package]]
 name = "tedge_actors"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "async-trait",
  "env_logger",
@@ -5783,7 +5783,7 @@ dependencies = [
 
 [[package]]
 name = "tedge_api"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "anyhow",
  "assert-json-diff",
@@ -5815,7 +5815,7 @@ dependencies = [
 
 [[package]]
 name = "tedge_config"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "anyhow",
  "assert_matches",
@@ -5860,7 +5860,7 @@ dependencies = [
 
 [[package]]
 name = "tedge_config_engine"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "async-trait",
  "camino",
@@ -5877,7 +5877,7 @@ dependencies = [
 
 [[package]]
 name = "tedge_config_engine-impl"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "darling 0.21.3",
  "heck",
@@ -5891,7 +5891,7 @@ dependencies = [
 
 [[package]]
 name = "tedge_config_engine-macro"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "facet",
  "facet-json",
@@ -5909,7 +5909,7 @@ dependencies = [
 
 [[package]]
 name = "tedge_config_ext"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "async-trait",
  "serde_json",
@@ -5922,7 +5922,7 @@ dependencies = [
 
 [[package]]
 name = "tedge_config_macros"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "anyhow",
  "camino",
@@ -5943,7 +5943,7 @@ dependencies = [
 
 [[package]]
 name = "tedge_config_macros-impl"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "darling 0.21.3",
  "heck",
@@ -5959,7 +5959,7 @@ dependencies = [
 
 [[package]]
 name = "tedge_config_macros-macro"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -5969,7 +5969,7 @@ dependencies = [
 
 [[package]]
 name = "tedge_config_manager"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "anyhow",
  "assert_matches",
@@ -5997,7 +5997,7 @@ dependencies = [
 
 [[package]]
 name = "tedge_downloader_ext"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "async-trait",
  "camino",
@@ -6014,7 +6014,7 @@ dependencies = [
 
 [[package]]
 name = "tedge_file_system_ext"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "async-trait",
  "tedge_actors",
@@ -6027,7 +6027,7 @@ dependencies = [
 
 [[package]]
 name = "tedge_flows"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -6059,7 +6059,7 @@ dependencies = [
 
 [[package]]
 name = "tedge_health_ext"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -6074,7 +6074,7 @@ dependencies = [
 
 [[package]]
 name = "tedge_http_ext"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "async-trait",
  "backoff",
@@ -6095,7 +6095,7 @@ dependencies = [
 
 [[package]]
 name = "tedge_log_manager"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -6121,7 +6121,7 @@ dependencies = [
 
 [[package]]
 name = "tedge_mapper_config"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "assert_matches",
  "async-trait",
@@ -6145,7 +6145,7 @@ dependencies = [
 
 [[package]]
 name = "tedge_mqtt_bridge"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "anyhow",
  "ariadne",
@@ -6182,7 +6182,7 @@ dependencies = [
 
 [[package]]
 name = "tedge_mqtt_ext"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "anyhow",
  "assert-json-diff",
@@ -6200,7 +6200,7 @@ dependencies = [
 
 [[package]]
 name = "tedge_script_ext"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "async-trait",
  "nix",
@@ -6211,7 +6211,7 @@ dependencies = [
 
 [[package]]
 name = "tedge_signal_ext"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "async-trait",
  "tedge_actors",
@@ -6220,7 +6220,7 @@ dependencies = [
 
 [[package]]
 name = "tedge_supervisor"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -6234,7 +6234,7 @@ dependencies = [
 
 [[package]]
 name = "tedge_system_services"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "assert_matches",
  "async-trait",
@@ -6250,7 +6250,7 @@ dependencies = [
 
 [[package]]
 name = "tedge_test_utils"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "anyhow",
  "camino",
@@ -6263,7 +6263,7 @@ dependencies = [
 
 [[package]]
 name = "tedge_timer_ext"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "async-trait",
  "tedge_actors",
@@ -6272,7 +6272,7 @@ dependencies = [
 
 [[package]]
 name = "tedge_uploader_ext"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "async-trait",
  "camino",
@@ -6288,7 +6288,7 @@ dependencies = [
 
 [[package]]
 name = "tedge_utils"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "anyhow",
  "camino",
@@ -6314,7 +6314,7 @@ dependencies = [
 
 [[package]]
 name = "tedge_watch_ext"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "async-trait",
  "camino",
@@ -7022,7 +7022,7 @@ checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
 
 [[package]]
 name = "upload"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "anyhow",
  "axum 0.8.9",
