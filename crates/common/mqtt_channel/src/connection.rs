@@ -317,6 +317,7 @@ impl Connection {
         let mut triggered_disconnect = false;
         let mut disconnect_permit = None;
         let mut awaiting_ack = HashSet::new();
+        let mut awaiting_rel = HashSet::new();
 
         loop {
             // Check if we are ready to disconnect. Due to ownership of the
@@ -324,9 +325,11 @@ impl Connection {
             // `event_loop.poll()`
             let remaining_events_empty =
                 // Are there any queued publishes?
-                pub_count.load(Ordering::SeqCst) == 0&&
+                pub_count.load(Ordering::SeqCst) == 0 &&
                 // And are any published messages awaiting acknowledgement?
-                event_loop.state.inflight() == 0;
+                event_loop.state.inflight() == 0 &&
+                // And are any received QoS2 messages awaiting PubRel
+                awaiting_rel.is_empty();
             if disconnect_permit.is_some() && !triggered_disconnect && remaining_events_empty {
                 // `sender_loop` is not running and we have no remaining
                 // publishes to process
@@ -413,6 +416,14 @@ impl Connection {
 
                 Ok(Event::Incoming(Packet::PubComp(p))) => {
                     awaiting_ack.remove(&p.pkid);
+                }
+
+                Ok(Event::Outgoing(Outgoing::PubRec(pkid))) => {
+                    awaiting_rel.insert(pkid);
+                }
+
+                Ok(Event::Incoming(Packet::PubRel(p))) => {
+                    awaiting_rel.remove(&p.pkid);
                 }
 
                 Err(err) => {

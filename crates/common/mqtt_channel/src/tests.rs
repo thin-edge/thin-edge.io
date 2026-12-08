@@ -770,9 +770,6 @@ async fn messages_not_consumed_are_received_again_by_the_next_connection(#[case]
         next_message(&mut con.received).await
     );
 
-    // FIXME When the connection is closed, QoS 2 are not properly acknowledged
-    tokio::time::sleep(TIMEOUT).await;
-
     // Disconnect and reconnect, meantime a 3rd message has been published
     con.close().await;
     broker.publish(&topic, "msg 3").await.unwrap();
