@@ -747,3 +747,46 @@ async fn pub_sub_with_specific_qos(#[case] pub_qos: QoS, #[case] sub_qos: QoS) {
         next_message(&mut con.received).await
     );
 }
+
+#[rstest::rstest]
+#[case::qos_1(QoS::AtLeastOnce)]
+#[case::qos_2(QoS::ExactlyOnce)]
+#[tokio::test]
+async fn messages_not_consumed_are_received_again_by_the_next_connection(#[case] qos: QoS) {
+    let broker = mqtt_tests::test_mqtt_broker();
+    let topic = format!("{qos:?}_{}", uniquify!("a/test/topic"));
+    let session_name = format!("{qos:?}_{}", uniquify!("test_client"));
+    let mqtt_config = Config::default()
+        .with_port(broker.port)
+        .with_session_name(session_name)
+        .with_subscriptions(TopicFilter::with_qos(&topic, qos).unwrap());
+
+    // Two messages are received, but only the first one is consumed
+    let mut con = Connection::new(&mqtt_config).await.unwrap();
+    broker.publish(&topic, "msg 1").await.unwrap();
+    broker.publish(&topic, "msg 2").await.unwrap();
+    assert_eq!(
+        MaybeMessage::Next(message(&topic, "msg 1").with_qos(qos)),
+        next_message(&mut con.received).await
+    );
+
+    // FIXME When the connection is closed, QoS 2 are not properly acknowledged
+    tokio::time::sleep(TIMEOUT).await;
+
+    // Disconnect and reconnect, meantime a 3rd message has been published
+    con.close().await;
+    broker.publish(&topic, "msg 3").await.unwrap();
+    let mut con = Connection::new(&mqtt_config).await.unwrap();
+
+    // The second message has not been acknowledged, so the broker sends it again
+    assert_eq!(
+        MaybeMessage::Next(message(&topic, "msg 2").with_qos(qos)),
+        next_message(&mut con.received).await
+    );
+
+    // The 3rd message can be consumed then
+    assert_eq!(
+        MaybeMessage::Next(message(&topic, "msg 3").with_qos(qos)),
+        next_message(&mut con.received).await
+    );
+}
