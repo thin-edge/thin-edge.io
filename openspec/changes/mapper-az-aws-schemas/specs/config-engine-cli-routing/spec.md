@@ -6,6 +6,8 @@ and `mappers.aws.*` every key of the `aws` table,
 each plus `cloud_type`,
 with the same defaults, docs and examples.
 A value in `mappers/<cloud>/mapper.toml` SHALL read the same through `mappers.<cloud>.<key>` as through `<cloud>.<key>`.
+The keys SHALL exist in every build of `tedge` with the `mapper-config` feature,
+whichever of the `c8y`, `azure` and `aws` features it has.
 
 #### Scenario: Read an az default
 - **WHEN** `/etc/tedge/mappers/az/mapper.toml` is empty
@@ -28,31 +30,42 @@ A value in `mappers/<cloud>/mapper.toml` SHALL read the same through `mappers.<c
 - **THEN** the command SHALL succeed
   and `mapper.toml` SHALL still contain `cloud_type`, `url` and `mapper.timestamp`
 
-#### Scenario: Profiled az mapper device id
-- **WHEN** `/etc/tedge/mappers/az.eu/mapper.toml` sets `device.cert_path` to a certificate with common name `eu-device`
-  and a user runs `tedge config get mappers.az.profiles.eu.device.id`
-- **THEN** stdout SHALL be `eu-device`
+### Requirement: A cloud mapper's device id falls back and fails like tedge_config
+`mappers.<cloud>.device.id` for `c8y`, `az` and `aws` SHALL be
+the explicit `device.id` in the mapper file,
+else the common name of the certificate at the mapper's `device.cert_path`,
+else the root `device.id` set in `tedge.toml` or the environment,
+else an error that names `device.id` and the certificate path, and says why the certificate could not be read.
+The root certificate's common name SHALL NOT be used when the mapper's own certificate cannot be read.
 
-### Requirement: A mapper whose schema is not in the build fails clearly
-When `tedge` is built without the cargo feature of a cloud (`c8y`, `azure` or `aws`),
-every read and write of a key of a mapper directory with that cloud's schema
-SHALL fail with an error naming the mapper file and the missing feature,
-and the other mappers SHALL keep working.
+#### Scenario: Own certificate missing
+- **WHEN** `/etc/tedge/device-certs/tedge-certificate.pem` has common name `root-cn`
+  and `/etc/tedge/mappers/c8y/mapper.toml` sets `device.cert_path` to a file that does not exist
+  and neither file sets `device.id`
+  and a user runs `tedge config get mappers.c8y.device.id`
+- **THEN** the command SHALL exit with an error naming the missing certificate path and suggesting `tedge cert create --device-id <id>`
+  and `tedge config get c8y.device.id` SHALL also fail
 
-#### Scenario: Get on a compiled-out cloud
-- **WHEN** `tedge` is built with `--no-default-features --features mapper-config,c8y`
-  and `/etc/tedge/mappers/aws/mapper.toml` exists
-  and a user runs `tedge config get mappers.aws.url`
-- **THEN** the command SHALL exit with an error naming `/etc/tedge/mappers/aws/mapper.toml` and the cargo feature `aws`
+#### Scenario: Own certificate corrupt
+- **WHEN** the root certificate has common name `root-cn`
+  and `/etc/tedge/mappers/az/mapper.toml` sets `device.cert_path` to a file that is not a PEM certificate
+  and a user runs `tedge config get mappers.az.device.id`
+- **THEN** the command SHALL exit with an error naming that path
 
-#### Scenario: Other mappers are unaffected
-- **WHEN** `tedge` is built with `--no-default-features --features mapper-config,c8y`
-  and both `/etc/tedge/mappers/aws/mapper.toml` and `/etc/tedge/mappers/c8y/mapper.toml` exist
-  and a user runs `tedge config set mappers.c8y.url example.cumulocity.com`
-- **THEN** the command SHALL succeed
+#### Scenario: Own certificate unreadable but the root id is set
+- **WHEN** `tedge.toml` sets `device.id = "manual"`
+  and the root certificate has common name `root-cn`
+  and `/etc/tedge/mappers/c8y/mapper.toml` sets `device.cert_path` to a file that does not exist
+  and a user runs `tedge config get mappers.c8y.device.id`
+- **THEN** stdout SHALL be `manual`, the value `tedge config get c8y.device.id` prints
 
-#### Scenario: Converting to a compiled-out cloud is refused
-- **WHEN** `tedge` is built without the `azure` feature
-  and a user runs `tedge config set mappers.tb.cloud_type az --force`
-- **THEN** the command SHALL exit with an error naming the cargo feature `azure`
-  and `/etc/tedge/mappers/tb/mapper.toml` SHALL be unchanged
+#### Scenario: No certificate and no id
+- **WHEN** there is no certificate and no `device.id` is set
+  and a user runs `tedge config get mappers.aws.device.id`
+- **THEN** the command SHALL exit with an error suggesting `tedge cert create --device-id <id>`
+
+#### Scenario: An explicit id wins over the certificate
+- **WHEN** the root certificate has common name `root-cn`
+  and `/etc/tedge/mappers/c8y/mapper.toml` sets `device.id = "mapper-id"`
+  and a user runs `tedge config get mappers.c8y.device.id`
+- **THEN** stdout SHALL be `mapper-id`
