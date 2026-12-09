@@ -152,8 +152,8 @@ impl SubscriptionDiff {
         unsubscribe: &mqtt_channel::TopicFilter,
     ) -> Self {
         let mut diff = Self {
-            subscribe: subscribe.patterns().iter().cloned().collect(),
-            unsubscribe: unsubscribe.patterns().iter().cloned().collect(),
+            subscribe: subscribe.patterns().cloned().collect(),
+            unsubscribe: unsubscribe.patterns().cloned().collect(),
         };
         diff.simplify();
         diff

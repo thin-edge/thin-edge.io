@@ -48,7 +48,7 @@ impl Command for MqttSubscribeCommand {
 }
 
 fn build_config(cmd: &MqttSubscribeCommand) -> Result<mqtt_channel::Config, anyhow::Error> {
-    let topic = TopicFilter::new(cmd.topic.pattern())?.with_qos(cmd.qos);
+    let topic = TopicFilter::with_qos(cmd.topic.pattern(), cmd.qos)?;
     let mut config = mqtt_channel::Config::default()
         .with_host(cmd.host.clone())
         .with_port(cmd.port)

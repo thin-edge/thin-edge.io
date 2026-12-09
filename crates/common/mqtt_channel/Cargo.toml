@@ -24,6 +24,7 @@ zeroize = { workspace = true }
 [dev-dependencies]
 anyhow = { workspace = true }
 mqtt_tests = { workspace = true }
+rstest = { workspace = true }
 serde_json = { workspace = true }
 
 [lints]

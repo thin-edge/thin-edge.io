@@ -570,7 +570,7 @@ impl FromPeers {
         reason: &'static str,
     ) {
         let span = tracing::info_span!("retained-messages", reason);
-        tracing::debug!(parent: &span, "Fetching retained messages for: {:?}", topics.patterns());
+        tracing::debug!(parent: &span, "Fetching retained messages for: {:?}", topics.patterns().collect::<Vec<_>>());
         let dynamic_connection_config = self.base_config.clone().with_subscriptions(topics);
         tokio::spawn(
             async move {
@@ -642,7 +642,7 @@ impl ToPeers {
                         tx_from_peers,
                         MqttRequest::Subscribe(SubscriptionRequest {
                             diff: SubscriptionDiff {
-                                subscribe: insert_req.topics.patterns().iter().cloned().collect(),
+                                subscribe: insert_req.topics.patterns().cloned().collect(),
                                 unsubscribe: <_>::default(),
                             },
                             client_id: insert_req.client_id,
