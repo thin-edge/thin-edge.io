@@ -3374,6 +3374,7 @@ dependencies = [
  "fastrand",
  "futures",
  "mqtt_tests",
+ "rstest",
  "rumqttc",
  "rustls-pki-types",
  "serde",

@@ -42,18 +42,14 @@ impl Topic {
 
     /// Build a topic filter filtering only that topic
     pub fn filter(&self) -> TopicFilter {
-        TopicFilter {
-            patterns: vec![self.name.clone()],
-            qos: QoS::AtLeastOnce,
-        }
+        TopicFilter::new_unchecked(&self.name)
     }
 }
 
 /// An MQTT topic filter
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct TopicFilter {
-    patterns: Vec<String>,
-    qos: QoS,
+    patterns: Vec<(String, QoS)>,
 }
 
 impl Default for TopicFilter {
@@ -65,33 +61,30 @@ impl Default for TopicFilter {
 impl TopicFilter {
     /// Check if the pattern is valid and build a new topic filter.
     pub fn new(pattern: &str) -> Result<TopicFilter, MqttError> {
-        let pattern = String::from(pattern);
-        let qos = QoS::AtLeastOnce;
-        if !pattern.is_empty() && !pattern.contains('\0') && rumqttc::valid_filter(&pattern) {
-            Ok(TopicFilter {
-                patterns: vec![pattern],
-                qos,
-            })
-        } else {
-            Err(MqttError::InvalidFilter { pattern })
-        }
+        TopicFilter::with_qos(pattern, QoS::AtLeastOnce)
     }
 
     /// An empty topic filter
     pub fn empty() -> TopicFilter {
-        TopicFilter {
-            patterns: vec![],
-            qos: QoS::AtLeastOnce,
+        TopicFilter { patterns: vec![] }
+    }
+
+    /// A topic filter with the given QoS
+    pub fn with_qos(pattern: &str, qos: QoS) -> Result<TopicFilter, MqttError> {
+        if !pattern.is_empty() && !pattern.contains('\0') && rumqttc::valid_filter(pattern) {
+            let patterns = vec![(String::from(pattern), qos)];
+            Ok(TopicFilter { patterns })
+        } else {
+            Err(MqttError::InvalidFilter {
+                pattern: pattern.to_owned(),
+            })
         }
     }
 
     /// Build a new topic filter, assuming the pattern is valid.
     pub fn new_unchecked(pattern: &str) -> TopicFilter {
-        let patterns = vec![String::from(pattern)];
-        TopicFilter {
-            patterns,
-            qos: QoS::AtLeastOnce,
-        }
+        let patterns = vec![(String::from(pattern), QoS::AtLeastOnce)];
+        TopicFilter { patterns }
     }
 
     /// Check if the pattern is valid and add it to this topic filter.
@@ -104,7 +97,7 @@ impl TopicFilter {
     /// Assuming the pattern is valid and add it to this topic filter.
     pub fn add_unchecked(&mut self, pattern: &str) {
         let pattern = String::from(pattern);
-        self.patterns.push(pattern);
+        self.patterns.push((pattern, QoS::AtLeastOnce));
     }
 
     /// Add all the other topics to this one.
@@ -118,7 +111,7 @@ impl TopicFilter {
     pub fn accept_topic_name(&self, topic: &str) -> bool {
         self.patterns
             .iter()
-            .any(|pattern| rumqttc::matches(topic, pattern))
+            .any(|(pattern, _)| rumqttc::matches(topic, pattern))
     }
 
     /// Check if the given topic matches this filter pattern.
@@ -139,20 +132,20 @@ impl TopicFilter {
         let mut removed = vec![];
         patterns.append(&mut self.patterns);
 
-        for pattern in patterns {
+        for (pattern, qos) in patterns {
             if self.include_topic(&pattern) {
                 removed.push(pattern)
             } else {
                 let mut sub_patterns = vec![];
                 sub_patterns.append(&mut self.patterns);
-                for sub_pattern in sub_patterns {
+                for (sub_pattern, qos) in sub_patterns {
                     if rumqttc::matches(&sub_pattern, &pattern) {
                         removed.push(sub_pattern);
                     } else {
-                        self.patterns.push(sub_pattern);
+                        self.patterns.push((sub_pattern, qos));
                     }
                 }
-                self.patterns.push(pattern)
+                self.patterns.push((pattern, qos))
             }
         }
 
@@ -163,35 +156,32 @@ impl TopicFilter {
     pub fn include_topic(&self, sub_pattern: &str) -> bool {
         self.patterns
             .iter()
-            .any(|pattern| rumqttc::matches(sub_pattern, pattern))
-    }
-
-    /// A clone topic filter with the given QoS
-    pub fn with_qos(self, qos: QoS) -> Self {
-        Self { qos, ..self }
+            .any(|(pattern, _)| rumqttc::matches(sub_pattern, pattern))
     }
 
     /// The list of `SubscribeFilter` expected by `mqttc`
     pub fn filters(&self) -> Vec<SubscribeFilter> {
-        let qos = self.qos;
         self.patterns
             .iter()
-            .map(|path| SubscribeFilter {
+            .map(|(path, qos)| SubscribeFilter {
                 path: path.clone(),
-                qos,
+                qos: *qos,
             })
             .collect()
     }
 
-    pub fn patterns(&self) -> &Vec<String> {
-        &self.patterns
+    pub fn patterns(&self) -> impl Iterator<Item = &String> {
+        self.patterns.iter().map(|(pattern, _)| pattern)
     }
 
-    pub fn remove(&mut self, topic: &str) -> Option<String> {
-        if let Some((index, _)) = self.patterns.iter().enumerate().find(|(_, p)| *p == topic) {
-            Some(self.patterns.swap_remove(index))
-        } else {
-            None
+    pub fn remove(&mut self, topic: &str) {
+        if let Some((index, _)) = self
+            .patterns
+            .iter()
+            .enumerate()
+            .find(|(_, (p, _))| *p == topic)
+        {
+            self.patterns.swap_remove(index);
         }
     }
 

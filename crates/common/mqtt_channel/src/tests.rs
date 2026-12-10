@@ -710,3 +710,41 @@ fn zero_connection_timeout_disables_timeout() {
     let config = Config::default().with_connection_timeout(Duration::from_secs(10));
     assert_eq!(config.connection_timeout, Some(Duration::from_secs(10)));
 }
+
+#[rstest::rstest]
+#[case::qos0_qos1(QoS::AtMostOnce, QoS::AtLeastOnce)]
+#[case::qos1_qos1(QoS::AtLeastOnce, QoS::AtLeastOnce)]
+#[case::qos2_qos1(QoS::ExactlyOnce, QoS::AtLeastOnce)]
+#[case::qos0_qos2(QoS::AtMostOnce, QoS::ExactlyOnce)]
+#[case::qos1_qos2(QoS::AtLeastOnce, QoS::ExactlyOnce)]
+#[case::qos2_qos2(QoS::ExactlyOnce, QoS::ExactlyOnce)]
+#[tokio::test]
+async fn pub_sub_with_specific_qos(#[case] pub_qos: QoS, #[case] sub_qos: QoS) {
+    let broker = mqtt_tests::test_mqtt_broker();
+    let topic = format!("{pub_qos:?}_{sub_qos:?}_{}", uniquify!("a/test/topic"));
+    let mqtt_config = Config::default()
+        .with_port(broker.port)
+        .with_subscriptions(TopicFilter::with_qos(&topic, sub_qos).unwrap());
+
+    let mut con = Connection::new(&mqtt_config).await.unwrap();
+
+    // Whatever the QoS used to publish a message
+    let pub_topic = topic.clone();
+    tokio::spawn(async move {
+        broker
+            .publish_with_opts(&pub_topic, "msg", pub_qos, false)
+            .await
+            .unwrap()
+    });
+
+    // That message is expected to be received with a QoS not higher than the QoS of the subscription
+    // With mosquitto:
+    let _expected_qos = if pub_qos <= sub_qos { pub_qos } else { sub_qos };
+    // With rumqttd:
+    let expected_qos = sub_qos;
+
+    assert_eq!(
+        MaybeMessage::Next(message(&topic, "msg").with_qos(expected_qos)),
+        next_message(&mut con.received).await
+    );
+}
