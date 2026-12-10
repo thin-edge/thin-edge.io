@@ -530,7 +530,7 @@ impl OperationAction {
 
     /// Returns `true` when this action uses a `${.entity.*}` expression
     ///
-    /// Each new action has to be added here, or the data it reads is never fetched.
+    /// A new action that holds a path expression must check it here, or the entity data it uses is never read.
     fn uses_entity_data(&self) -> bool {
         match self {
             OperationAction::MoveTo(_)

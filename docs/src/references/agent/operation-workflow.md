@@ -505,7 +505,8 @@ The command keeps these values until it ends, even if the entity data is updated
 
 An expression with no value, such as `${.entity.parent}` on the main device, is replaced by `""`.
 
-The command moves to `failed` when the entity store cannot be read or the entity is not registered.
+The command moves to `failed` when the entity is not registered.
+When the entity store cannot be read, the agent retries for several minutes before it moves the command to `failed`.
 
 ### Sub-Operation Execution {#sub-operation-execution}
 

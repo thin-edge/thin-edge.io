@@ -21,6 +21,7 @@ use tracing::warn;
 // Without it, a request left unanswered would never be retried, as the HTTP client has no timeout
 const LOOKUP_TIMEOUT: Duration = Duration::from_secs(10);
 
+#[cfg(not(test))]
 const RETRY_DELAYS: [Duration; 9] = [
     Duration::from_secs(1),
     Duration::from_secs(2),
@@ -32,6 +33,10 @@ const RETRY_DELAYS: [Duration; 9] = [
     Duration::from_secs(128),
     Duration::from_secs(256),
 ];
+
+// A single retry in tests, so a lookup gives up within the receive timeout of the tests
+#[cfg(test)]
+const RETRY_DELAYS: [Duration; 1] = [Duration::from_secs(1)];
 
 #[derive(Debug, thiserror::Error)]
 pub enum EntityStoreClientError {
@@ -55,6 +60,15 @@ pub enum EntityStoreClientError {
         topic_id: EntityTopicId,
         timeout: Duration,
     },
+
+    #[error("No entity is registered as {topic_id}")]
+    UnknownEntity { topic_id: EntityTopicId },
+}
+
+#[derive(Debug)]
+pub struct EntityData {
+    pub registration: EntityMetadata,
+    pub twin: Map<String, Value>,
 }
 
 #[derive(Clone)]
@@ -86,13 +100,33 @@ impl EntityStoreClient {
         loop {
             match self.get(topic_id).await {
                 Ok(entity) => return Ok(entity),
-                Err(err) => match delays.next() {
-                    Some(delay) => {
-                        warn!("Failed to read the registration data of {topic_id}, retrying in {delay:?}: {err}");
-                        tokio::time::sleep(*delay).await;
-                    }
-                    None => return Err(err),
-                },
+                Err(err) => wait_for_retry(&mut delays, topic_id, "registration data", err).await?,
+            }
+        }
+    }
+
+    pub async fn get_entity_data_with_retries(
+        &mut self,
+        topic_id: &EntityTopicId,
+    ) -> Result<EntityData, EntityStoreClientError> {
+        let registration = self.get_with_retries(topic_id).await?.ok_or_else(|| {
+            EntityStoreClientError::UnknownEntity {
+                topic_id: topic_id.clone(),
+            }
+        })?;
+        let twin = self.get_twin_with_retries(topic_id).await?;
+        Ok(EntityData { registration, twin })
+    }
+
+    async fn get_twin_with_retries(
+        &mut self,
+        topic_id: &EntityTopicId,
+    ) -> Result<Map<String, Value>, EntityStoreClientError> {
+        let mut delays = RETRY_DELAYS.iter();
+        loop {
+            match self.get_twin(topic_id).await {
+                Ok(twin) => return Ok(twin),
+                Err(err) => wait_for_retry(&mut delays, topic_id, "twin data", err).await?,
             }
         }
     }
@@ -133,7 +167,7 @@ impl EntityStoreClient {
         }
     }
 
-    pub async fn get_twin(
+    async fn get_twin(
         &mut self,
         topic_id: &EntityTopicId,
     ) -> Result<Map<String, Value>, EntityStoreClientError> {
@@ -167,6 +201,20 @@ impl EntityStoreClient {
             }
         }
     }
+}
+
+async fn wait_for_retry(
+    delays: &mut std::slice::Iter<'_, Duration>,
+    topic_id: &EntityTopicId,
+    data_kind: &str,
+    err: EntityStoreClientError,
+) -> Result<(), EntityStoreClientError> {
+    let Some(delay) = delays.next() else {
+        return Err(err);
+    };
+    warn!("Failed to read the {data_kind} of {topic_id}, retrying in {delay:?}: {err}");
+    tokio::time::sleep(*delay).await;
+    Ok(())
 }
 
 async fn with_lookup_timeout<T>(
@@ -293,6 +341,60 @@ mod tests {
 
         failure.assert_async().await;
         assert_eq!(entity, Some(expected));
+    }
+
+    #[tokio::test]
+    async fn a_failed_twin_read_is_retried_until_it_succeeds() {
+        let mut server = mockito::Server::new_async().await;
+        let topic_id: EntityTopicId = "device/main/service/collectd".parse().unwrap();
+        let twin = json!({"name": "collectd"});
+        let failure = server
+            .mock("GET", "/te/v1/entities/device/main/service/collectd/twin")
+            .with_status(500)
+            .create_async()
+            .await;
+        server
+            .mock("GET", "/te/v1/entities/device/main/service/collectd/twin")
+            .with_status(200)
+            .with_body(twin.to_string())
+            .create_async()
+            .await;
+
+        let fetched = remote_client(server.host_with_port())
+            .get_twin_with_retries(&topic_id)
+            .await
+            .unwrap();
+
+        failure.assert_async().await;
+        assert_eq!(Value::Object(fetched), twin);
+    }
+
+    #[tokio::test]
+    async fn the_entity_data_cannot_be_read_when_its_twin_data_cannot_be_read() {
+        let mut server = mockito::Server::new_async().await;
+        let topic_id: EntityTopicId = "device/main/service/collectd".parse().unwrap();
+        let entity = EntityMetadata::new(topic_id.clone(), EntityType::Service)
+            .with_parent(EntityTopicId::default_main_device());
+        server
+            .mock("GET", "/te/v1/entities/device/main/service/collectd")
+            .with_status(200)
+            .with_body(serde_json::to_string(&entity).unwrap())
+            .create_async()
+            .await;
+        server
+            .mock("GET", "/te/v1/entities/device/main/service/collectd/twin")
+            .with_status(500)
+            .create_async()
+            .await;
+
+        let data = remote_client(server.host_with_port())
+            .get_entity_data_with_retries(&topic_id)
+            .await;
+
+        assert!(matches!(
+            data,
+            Err(EntityStoreClientError::UnexpectedStatus { .. })
+        ));
     }
 
     #[tokio::test(start_paused = true)]
