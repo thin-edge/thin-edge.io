@@ -1,6 +1,5 @@
 use crate::*;
 use futures::SinkExt;
-use futures::StreamExt;
 use std::convert::TryInto;
 use std::time::Duration;
 use tokio::time::timeout;
@@ -63,7 +62,7 @@ fn message(t: &str, p: &str) -> MqttMessage {
     MqttMessage::new(&topic, payload)
 }
 
-async fn next_message(received: &mut (impl StreamExt<Item = MqttMessage> + Unpin)) -> MaybeMessage {
+async fn next_message(received: &mut SubChannelReceiver) -> MaybeMessage {
     match tokio::time::timeout(TIMEOUT, received.next()).await {
         Ok(Some(msg)) => MaybeMessage::Next(msg),
         Ok(None) => MaybeMessage::Eos,
@@ -747,4 +746,156 @@ async fn pub_sub_with_specific_qos(#[case] pub_qos: QoS, #[case] sub_qos: QoS) {
         MaybeMessage::Next(message(&topic, "msg").with_qos(expected_qos)),
         next_message(&mut con.received).await
     );
+}
+
+#[rstest::rstest]
+#[case::qos_1(QoS::AtLeastOnce)]
+#[case::qos_2(QoS::ExactlyOnce)]
+#[tokio::test]
+async fn messages_not_consumed_are_received_again_by_the_next_connection(#[case] qos: QoS) {
+    let broker = mqtt_tests::test_mqtt_broker();
+    let topic = format!("{qos:?}_{}", uniquify!("a/test/topic"));
+    let session_name = format!("{qos:?}_{}", uniquify!("test_client"));
+    let mqtt_config = Config::default()
+        .with_port(broker.port)
+        .with_session_name(session_name)
+        .with_subscriptions(TopicFilter::with_qos(&topic, qos).unwrap());
+
+    // Two messages are received, but only the first one is consumed
+    let mut con = Connection::new(&mqtt_config).await.unwrap();
+    broker.publish(&topic, "msg 1").await.unwrap();
+    broker.publish(&topic, "msg 2").await.unwrap();
+    assert_eq!(
+        MaybeMessage::Next(message(&topic, "msg 1").with_qos(qos)),
+        next_message(&mut con.received).await
+    );
+
+    // Disconnect and reconnect, meantime a 3rd message has been published
+    con.close().await;
+    broker.publish(&topic, "msg 3").await.unwrap();
+    let mut con = Connection::new(&mqtt_config).await.unwrap();
+
+    // The second message has not been acknowledged, so the broker sends it again
+    assert_eq!(
+        MaybeMessage::Next(message(&topic, "msg 2").with_qos(qos)),
+        next_message(&mut con.received).await
+    );
+
+    // The 3rd message can be consumed then
+    assert_eq!(
+        MaybeMessage::Next(message(&topic, "msg 3").with_qos(qos)),
+        next_message(&mut con.received).await
+    );
+}
+
+#[tokio::test]
+async fn a_full_queue_still_lets_the_connection_publish_and_close() {
+    let broker = mqtt_tests::test_mqtt_broker();
+    let input_topic = uniquify!("an/input/topic");
+    let output_topic = uniquify!("an/output/topic");
+    let session_name = uniquify!("test_client");
+    let queue_capacity = 10;
+    let mqtt_config = Config::default()
+        .with_port(broker.port)
+        .with_session_name(session_name)
+        .with_queue_capacity(queue_capacity)
+        .with_subscriptions(TopicFilter::with_qos(input_topic, QoS::AtLeastOnce).unwrap());
+    let mut con = Connection::new(&mqtt_config).await.unwrap();
+    let peer_config = Config::default()
+        .with_port(broker.port)
+        .with_subscriptions(TopicFilter::with_qos(output_topic, QoS::AtLeastOnce).unwrap());
+    let mut peer = Connection::new(&peer_config).await.unwrap();
+
+    // Many messages are received but not consumed, filling the input queue
+    for i in 0..(queue_capacity * 2) {
+        broker
+            .publish(input_topic, &format!("msg {i}"))
+            .await
+            .unwrap();
+    }
+
+    // The connection can publish messages, despite not consuming messages
+    con.published
+        .send(message(output_topic, "hello peer"))
+        .await
+        .unwrap();
+    assert_eq!(
+        MaybeMessage::Next(message(output_topic, "hello peer")),
+        next_message(&mut peer.received).await
+    );
+
+    // The connection can disconnect, despite not consuming messages
+    con.close().await;
+
+    // When the connection is re-established
+    // all the messages are re-received ready to be consumed
+    let mut con = Connection::new(&mqtt_config).await.unwrap();
+    for i in 0..(queue_capacity * 2) {
+        let expected_payload = format!("msg {i}");
+        assert_eq!(
+            MaybeMessage::Next(message(input_topic, &expected_payload)),
+            next_message(&mut con.received).await
+        );
+    }
+}
+
+#[tokio::test]
+async fn oversized_messages_are_discarded() {
+    let broker = mqtt_tests::test_mqtt_broker();
+    let topic = uniquify!("a/test/topic");
+    let payload = "0123456789";
+    let oversize_payload = "01234567890123456789";
+    let max_packet_size = payload.len();
+    let mqtt_config = Config::default()
+        .with_port(broker.port)
+        .with_max_packet_size(max_packet_size)
+        .with_subscriptions(TopicFilter::with_qos(topic, QoS::AtLeastOnce).unwrap());
+    let mut con = Connection::new(&mqtt_config).await.unwrap();
+
+    // Oversized messages are discarded
+    broker.publish(topic, oversize_payload).await.unwrap();
+    assert_eq!(MaybeMessage::Timeout, next_message(&mut con.received).await);
+
+    // Without blocking regular messages
+    broker.publish(topic, payload).await.unwrap();
+    assert_eq!(
+        MaybeMessage::Next(message(topic, payload)),
+        next_message(&mut con.received).await
+    );
+}
+
+#[tokio::test]
+async fn oversized_messages_are_acknowledged() {
+    let broker = mqtt_tests::test_mqtt_broker();
+    let topic = uniquify!("a/test/topic");
+    let session_name = uniquify!("test-client");
+    let payload = "0123456789";
+    let oversized_payload = "01234567890123456789";
+    let max_packet_size = payload.len();
+    let mqtt_config = Config::default()
+        .with_port(broker.port)
+        .with_session_name(session_name)
+        .with_max_packet_size(max_packet_size)
+        .with_subscriptions(TopicFilter::with_qos(topic, QoS::AtLeastOnce).unwrap());
+    let mut con = Connection::new(&mqtt_config).await.unwrap();
+
+    // Oversized messages are discarded
+    broker.publish(topic, oversized_payload).await.unwrap();
+    assert_eq!(MaybeMessage::Timeout, next_message(&mut con.received).await);
+    con.close().await;
+
+    // To check that the oversized message has been properly acknowledged.
+    // - we publish a witness message
+    // - and reconnect with the same session name
+    // - using a max packet size large enough to accept the previously oversized payload.
+    broker.publish(topic, payload).await.unwrap();
+    let mqtt_config = mqtt_config.with_max_packet_size(oversized_payload.len() * 2);
+    let mut con = Connection::new(&mqtt_config).await.unwrap();
+
+    // Only the witness message should be received then
+    assert_eq!(
+        MaybeMessage::Next(message(topic, payload)),
+        next_message(&mut con.received).await
+    );
+    assert_eq!(MaybeMessage::Timeout, next_message(&mut con.received).await);
 }
