@@ -20,20 +20,39 @@ Constraints:
 - `tedge config get/set/unset/add/remove/list` give the same keys, defaults, docs and examples for `mappers.az.*` as for `az.*`, and for `mappers.aws.*` as for `aws.*`, plus `cloud_type`.
 - `mappers.<cloud>.device.id` gives the same value or failure as `<cloud>.device.id`, except where an explicit id is set.
 
-**Non-Goals:**
+**Non-Goals, later in this migration:**
+
+- The mapper runtime, `MapperConfig<T>` and `custom/resolve.rs`.
+  They keep reading through the old code until plan steps 7 and 8.
+- A default for the generic schema's `device.id`, which the custom mapper runtime derives from the certificate.
+  It belongs with plan step 7, which moves that runtime onto the engine.
+- The legacy group alias `azure.*` → `az.*`.
+  It belongs to legacy key routing (plan step 9); a directory `mappers/azure/` stays a generic mapper.
+- A binary-size measurement.
+  While both engines are compiled in, the size difference is the whole cost of the new engine, with none of the saving from deleting the old one.
+  The first comparison of like with like is after plan step 9, when the cloud tables leave `define_tedge_config!`.
+- Reading the generic `device.root_cert_path` as an alias of the cloud schemas' `root_cert_path`.
+  Without it, changing a generic mapper's `cloud_type` to a cloud drops the root certificate path, and the `--force` guard names it.
+  It comes in its own change, so that a `cloud_type` conversion keeps the path.
+
+**Non-Goals, outside this migration:**
+
+- Keys in the cloud schemas beyond those `tedge_config` has, such as the generic `bridge.clean_session`, `bridge.tls.enable`, and `auth_method` and `credentials_path` for az and aws.
+  The built-in bridges hard-code these settings (clean session `true` for c8y and `false` for az and aws, TLS always on, certificate authentication for az and aws), so the keys would be accepted and then ignored.
+  A key is added together with the runtime feature that reads it, to the schemas of the clouds that support it.
+  Until then, the `--force` guard on a `cloud_type` change names these keys when a conversion drops them.
+- Defining keys once and including them at the top level of several schemas.
+  An `extern` group can only be mounted under its own group name, so this needs a new macro feature: adding a schema's keys at the top level, and merging two groups that share a name, such as `bridge`.
+  It is worth building when several clouds share a set of top-level keys.
+
+**Non-Goals, not planned:**
 
 - Cargo features for the cloud schemas.
   `tedge_config` has no features: its `c8y`, `az` and `aws` tables exist in every build, and the `tedge` crate's `c8y`, `azure` and `aws` features only gate the bridge and connect code.
   The facet schemas follow it, so a cloud's configuration can be read and written whether or not that cloud's mapper is compiled in, and plan step 9 can route `az.*` to `mappers.az.*` in every build.
-- A binary-size measurement.
-  While both engines are compiled in, the size difference is the whole cost of the new engine, with none of the saving from deleting the old one.
-  The first comparison of like with like is after plan step 9, when the cloud tables leave `define_tedge_config!`.
-- Keys beyond those `tedge_config` has.
-  Nothing reads `mappers.*` at runtime until plan step 7, so a key added now would be accepted and ignored by the mappers.
-  New keys come in their own change, after step 7.
-- The mapper runtime, `MapperConfig<T>` and `custom/resolve.rs`. They keep reading through the old code until plan steps 7 and 8.
-- A default for the generic schema's `device.id`, which the custom mapper runtime derives from the certificate. It belongs with plan step 7, which moves that runtime onto the engine.
-- The legacy group alias `azure.*` → `az.*`. It belongs to legacy key routing (plan step 9); a directory `mappers/azure/` stays a generic mapper.
+- A port in a cloud schema's `url`.
+  `tedge_config` takes a bare domain for `c8y.url`, `az.url` and `aws.url`, and c8y keeps its ports in `c8y.http` and `c8y.mqtt`.
+  The cloud schemas do the same, so a generic mapper's `url = "host:port"` is reported by the `--force` guard when it is converted to a cloud.
 
 ## Decisions
 
