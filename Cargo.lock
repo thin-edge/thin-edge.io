@@ -5441,6 +5441,7 @@ dependencies = [
  "rumqttc",
  "serde",
  "serde_json",
+ "shell-words",
  "strum",
  "strum_macros",
  "tar",

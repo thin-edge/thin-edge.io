@@ -1,7 +1,11 @@
 use crate::command::Command;
+use crate::log::Fancy;
 use crate::log::MaybeFancy;
+use camino::Utf8Path;
 use tedge_config::TEdgeConfig;
 use tedge_config_engine::ops::Action;
+use tedge_config_engine::ConfigError;
+use yansi::Paint as _;
 
 pub struct MapperGetConfigCommand {
     pub key: String,
@@ -85,20 +89,63 @@ impl Command for MapperMutateConfigCommand {
     }
 
     async fn execute(&self, tedge_config: TEdgeConfig) -> Result<(), MaybeFancy<anyhow::Error>> {
-        tedge_mapper_config::mutate_mapper_key(
+        let result = tedge_mapper_config::mutate_mapper_key(
             &tedge_config.config_root(),
             &self.key,
             self.action.clone(),
             self.force,
         )
-        .await
-        .map_err(|e| anyhow::Error::new(e).into())
+        .await;
+        match result {
+            Err(ConfigError::ChangeDeletesKeys { key, path, deleted }) => {
+                let command: Vec<_> = std::env::args().collect();
+                let report =
+                    refused_change_report(&self.description(), &command, &key, &path, &deleted);
+                eprintln!("{report}");
+                let error = ConfigError::ChangeDeletesKeys { key, path, deleted };
+                Err(Fancy::already_printed(anyhow::Error::new(error)).into())
+            }
+            result => result.map_err(|e| anyhow::Error::new(e).into()),
+        }
     }
+}
+
+/// Describes a change refused because it would delete keys, laid out like any
+/// other error but with the way to go ahead as a separate hint
+///
+/// `command` is the command line that was refused; the hint repeats it with
+/// `--force`, so it keeps options such as `--config-dir`. On a terminal, keys
+/// are yellow like the keys of `tedge config list --doc`, the file is blue
+/// and the command is green.
+fn refused_change_report(
+    description: &str,
+    command: &[String],
+    key: &str,
+    path: &Utf8Path,
+    deleted: &[(String, String)],
+) -> String {
+    let mut report = format!(
+        "Error: failed to {description}\n\n\
+         Caused by:\n    \
+         Changing '{}' would delete these settings from {}:",
+        key.yellow(),
+        path.blue()
+    );
+    for (key, reason) in deleted {
+        report.push_str(&format!("\n      {}: {reason}", key.yellow()));
+    }
+    let forced_command = format!("{} --force", shell_words::join(command));
+    report.push_str(&format!(
+        "\n\nHint: To delete them, run:\n    {}",
+        forced_command.green()
+    ));
+    report
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cli::bridge::common::strip_ansi;
     use tedge_test_utils::fs::TempTedgeDir;
     use tedge_utils::paths::TedgePaths;
 
@@ -162,6 +209,27 @@ mod tests {
 
         assert!(dir.path().join("mappers/c8y.prod/mapper.toml").is_file());
         assert!(!dir.path().join("mappers/c8y").exists());
+    }
+
+    #[test]
+    fn refused_change_report_ends_with_the_command_that_forces_the_change() {
+        let report = refused_change_report(
+            "set 'mappers.tb.cloud_type' to 'az'",
+            &["tedge", "config", "set", "mappers.tb.cloud_type", "az"].map(String::from),
+            "mappers.tb.cloud_type",
+            Utf8Path::new("/etc/tedge/mappers/tb/mapper.toml"),
+            &[("mappers.tb.url".into(), "no such az setting".into())],
+        );
+
+        assert_eq!(
+            strip_ansi(&report),
+            "Error: failed to set 'mappers.tb.cloud_type' to 'az'\n\n\
+             Caused by:\n    \
+             Changing 'mappers.tb.cloud_type' would delete these settings from /etc/tedge/mappers/tb/mapper.toml:\n      \
+             mappers.tb.url: no such az setting\n\n\
+             Hint: To delete them, run:\n    \
+             tedge config set mappers.tb.cloud_type az --force"
+        );
     }
 
     async fn mutate(

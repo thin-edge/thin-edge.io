@@ -191,6 +191,12 @@ impl<E> From<Fancy<E>> for MaybeFancy<E> {
 }
 
 impl<E> Fancy<E> {
+    /// Wraps an error the caller has already printed in full
+    #[cfg(feature = "mapper-config")]
+    pub(crate) fn already_printed(err: E) -> Self {
+        Fancy { err, _secret: () }
+    }
+
     pub fn convert<F: From<E>>(self) -> Fancy<F> {
         Fancy {
             err: self.err.into(),

@@ -1000,6 +1000,34 @@ async fn changing_cloud_type_that_would_delete_keys_is_refused_naming_every_one(
 }
 
 #[tokio::test]
+async fn refused_cloud_type_change_says_why_each_key_would_be_deleted() {
+    let dir = config_dir_with_mapper(
+        "tb",
+        "url = \"tb.example.com:8884\"\n\n[bridge.tls]\nenable = \"true\"\n",
+    );
+
+    let err = crate::mutate_mapper_key(
+        &config_root(&dir),
+        "mappers.tb.cloud_type",
+        Action::Set("az".into()),
+        false,
+    )
+    .await
+    .unwrap_err();
+
+    let file = dir.path().join("mappers/tb/mapper.toml");
+    assert_eq!(
+        err.to_string(),
+        format!(
+            "Changing 'mappers.tb.cloud_type' would delete these settings from {file}:\n  \
+             mappers.tb.bridge.tls.enable: no such az setting\n  \
+             mappers.tb.url: failed to parse \"tb.example.com:8884\" as ConnectUrl\n\
+             Run the command again with --force to delete them"
+        )
+    );
+}
+
+#[tokio::test]
 async fn changing_cloud_type_keeps_keys_the_new_schema_knows_by_their_old_name() {
     let dir = config_dir_with_mapper("tb", "[enable]\nlog_management = false\n");
 
