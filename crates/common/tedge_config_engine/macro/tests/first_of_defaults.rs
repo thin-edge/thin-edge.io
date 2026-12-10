@@ -5,6 +5,7 @@ use tedge_config_engine::ops::ConfigOps;
 use tedge_config_engine::ops::TypedConfigOps;
 use tedge_config_engine::ConfigError;
 use tedge_config_engine::ConfigManager;
+use tedge_config_engine::RootRead;
 use tedge_utils::paths::TedgePaths;
 
 mod schema {
@@ -85,11 +86,11 @@ fn every_root_key_a_source_falls_back_to_is_a_root_dependency() {
     assert_eq!(root_keys, ["device.id"]);
 }
 
-fn root(key: &str) -> Result<Option<String>, ConfigError> {
+fn root(key: &str, _: RootRead) -> Result<Option<String>, ConfigError> {
     Ok((key == "device.id").then(|| "root-device".to_owned()))
 }
 
-fn no_root_value(_key: &str) -> Result<Option<String>, ConfigError> {
+fn no_root_value(_key: &str, _: RootRead) -> Result<Option<String>, ConfigError> {
     Ok(None)
 }
 

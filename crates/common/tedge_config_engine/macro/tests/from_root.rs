@@ -4,13 +4,17 @@
 //! runs when config sources are attached to a `FederatedConfig`: valid
 //! references resolve, a reference to a nonexistent root key is rejected when
 //! the source is mounted, a `from_root` user cannot be mounted before the
-//! root config, and the root config itself cannot use `from_root`
+//! root config, and the root config itself cannot use `from_root`. Also covers
+//! `from_root_explicit`, which reads only a root value that is set
 
 use std::path::Path;
 use tedge_config_engine::federated::FederatedConfig;
 use tedge_config_engine::ops::ConfigOps;
 use tedge_config_engine::ops::TypedConfigOps;
 use tedge_config_engine::ConfigError;
+use tedge_config_engine::EnvOverrides;
+use tedge_config_engine::RootRead;
+use tedge_test_utils::fs::TempTedgeDir;
 use tedge_utils::paths::TedgePaths;
 
 mod root {
@@ -81,6 +85,50 @@ mod misspelled_mapper {
     }
 }
 
+mod explicit_mapper {
+    use tedge_config_engine::*;
+
+    tedge_config_engine_macro::define_config! {
+        ExplicitMapper {
+            device: {
+                /// Path to the device certificate, if the root config sets one
+                #[tedge_config(default(from_root_explicit = "device.cert_path"))]
+                cert_path: String,
+            },
+        }
+    }
+
+    pub fn source() -> Box<dyn ops::ConfigOps> {
+        super::typed_source::<ExplicitMapperConfigDto>(ConfigManager::from_schema::<
+            ExplicitMapperConfig,
+        >(std::path::Path::new(
+            "/nonexistent/tedge",
+        )))
+    }
+}
+
+mod misspelled_explicit_mapper {
+    use tedge_config_engine::*;
+
+    tedge_config_engine_macro::define_config! {
+        MisspelledExplicitMapper {
+            device: {
+                /// Falls back to a key the root config does not define
+                #[tedge_config(default(from_root_explicit = "device.certificate_path"))]
+                cert_path: String,
+            },
+        }
+    }
+
+    pub fn source() -> Box<dyn ops::ConfigOps> {
+        super::typed_source::<MisspelledExplicitMapperConfigDto>(ConfigManager::from_schema::<
+            MisspelledExplicitMapperConfig,
+        >(std::path::Path::new(
+            "/nonexistent/tedge",
+        )))
+    }
+}
+
 mod reading_from_root_keys {
     use super::*;
 
@@ -124,7 +172,7 @@ mod reading_from_root_keys {
         let mgr = mapper::manager();
         let dto = mapper::MapperConfigDto::default();
         let failing_root =
-            |key: &str| Err::<Option<String>, _>(ConfigError::UnknownKey(key.to_owned()));
+            |key: &str, _| Err::<Option<String>, _>(ConfigError::UnknownKey(key.to_owned()));
         let err = mgr
             .read_with_root(&dto, "device.cert_path", Some(&failing_root))
             .unwrap_err();
@@ -161,7 +209,7 @@ mod reading_from_root_keys {
         );
     }
 
-    fn root_with_cert(key: &str) -> Result<Option<String>, ConfigError> {
+    fn root_with_cert(key: &str, _: RootRead) -> Result<Option<String>, ConfigError> {
         Ok(match key {
             "device.cert_path" => Some("/root/cert.pem".into()),
             _ => None,
@@ -221,13 +269,84 @@ mod mounting_into_a_federated_config {
 
         assert_eq!(
             err.to_string(),
-            "'device.cert_path' uses a from_root default ('device.cert_path'), \
-             which is not allowed in the root config itself"
+            "'device.cert_path' falls back to the root config key \
+             'device.cert_path', which is not allowed in the root config itself"
         );
     }
 
     fn federated() -> FederatedConfig {
         FederatedConfig::new(Path::new("/nonexistent/tedge"))
+    }
+}
+
+mod reading_only_root_values_that_are_set {
+    use super::*;
+
+    #[tokio::test]
+    async fn from_root_explicit_reads_a_root_value_set_in_the_file() {
+        let dir = TempTedgeDir::new();
+        dir.file("tedge.toml")
+            .with_raw_content("[device]\ncert_path = \"/file/cert.pem\"\n");
+        let fed = federated_with_root(&dir, &EnvOverrides::from_pairs([])).await;
+
+        assert_eq!(
+            fed.read("mappers.test.device.cert_path").unwrap(),
+            Some("/file/cert.pem".into())
+        );
+    }
+
+    #[tokio::test]
+    async fn from_root_explicit_reads_a_root_value_set_in_the_environment() {
+        let dir = TempTedgeDir::new();
+        let env =
+            EnvOverrides::from_pairs([("TEDGE_DEVICE_CERT_PATH".into(), "/env/cert.pem".into())]);
+        let fed = federated_with_root(&dir, &env).await;
+
+        assert_eq!(
+            fed.read("mappers.test.device.cert_path").unwrap(),
+            Some("/env/cert.pem".into())
+        );
+    }
+
+    #[tokio::test]
+    async fn from_root_explicit_ignores_the_root_default() {
+        let dir = TempTedgeDir::new();
+        let fed = federated_with_root(&dir, &EnvOverrides::from_pairs([])).await;
+
+        assert_eq!(
+            fed.read("device.cert_path").unwrap(),
+            Some("/etc/tedge/cert.pem".into())
+        );
+        assert_eq!(fed.read("mappers.test.device.cert_path").unwrap(), None);
+    }
+
+    #[test]
+    fn from_root_explicit_with_an_unknown_root_key_fails_to_mount() {
+        let mut fed = FederatedConfig::new(Path::new("/nonexistent/tedge"));
+        fed.mount("", root::source()).unwrap();
+
+        let err = fed
+            .mount("mappers.bad.", misspelled_explicit_mapper::source())
+            .unwrap_err();
+
+        assert_eq!(
+            err.to_string(),
+            "'mappers.bad.device.cert_path' falls back to 'device.certificate_path', \
+             which is not a key in the root config"
+        );
+    }
+
+    async fn federated_with_root(dir: &TempTedgeDir, env: &EnvOverrides) -> FederatedConfig {
+        let file = TedgePaths::from_root_with_defaults(dir.path(), "", "")
+            .file("tedge.toml")
+            .unwrap();
+        let mut root = TypedConfigOps::<root::RootConfigDto>::load(root::manager(), file).await;
+        root.apply_env_with_prefix("TEDGE_", env);
+        let mut fed = FederatedConfig::new(dir.std_path());
+        fed.mount("", Box::new(root)).unwrap();
+        fed.mount("mappers.test.", explicit_mapper::source())
+            .unwrap();
+        fed
     }
 }
 

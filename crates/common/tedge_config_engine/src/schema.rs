@@ -38,8 +38,9 @@ pub trait ConfigSchema {
 /// Remaps a mounted schema's defaults into the mounting schema's key space.
 ///
 /// Prefixes each field key and every same-schema source key (`from_key`,
-/// `from_optional_key`, `from_key_via`). `from_root` keys name keys of the
-/// root config, not the mounted schema, so they are left untouched.
+/// `from_optional_key`, `from_key_via`). `from_root` and `from_root_explicit`
+/// keys name keys of the root config, not the mounted schema, so they are left
+/// untouched.
 pub fn prefix_defaults(prefix: &str, defaults: Vec<FieldDefault>) -> Vec<FieldDefault> {
     defaults
         .into_iter()
@@ -66,9 +67,10 @@ fn prefix_spec(prefix: &str, spec: DefaultSpec) -> DefaultSpec {
                 .map(|source| prefix_spec(prefix, source))
                 .collect(),
         ),
-        spec @ (DefaultSpec::Value(_) | DefaultSpec::Function(_) | DefaultSpec::FromRoot(_)) => {
-            spec
-        }
+        spec @ (DefaultSpec::Value(_)
+        | DefaultSpec::Function(_)
+        | DefaultSpec::FromRoot(_)
+        | DefaultSpec::FromRootExplicit(_)) => spec,
     }
 }
 

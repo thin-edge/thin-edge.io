@@ -61,6 +61,7 @@ pub enum FieldDefault {
     FromOptionalKey(String),
     FromConfigDir(String),
     FromRoot(String),
+    FromRootExplicit(String),
     FromKeyVia(FromKeyVia),
 }
 
@@ -87,6 +88,7 @@ impl FieldDefault {
             Self::FromOptionalKey(_) => "from_optional_key",
             Self::FromConfigDir(_) => "from_config_dir",
             Self::FromRoot(_) => "from_root",
+            Self::FromRootExplicit(_) => "from_root_explicit",
             Self::FromKeyVia(_) => "from_key_via",
         }
     }

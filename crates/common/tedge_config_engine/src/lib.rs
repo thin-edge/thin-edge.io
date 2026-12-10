@@ -36,6 +36,7 @@ pub use defaults::EnvOverrides;
 pub use defaults::FieldDefault;
 pub use defaults::ResolvedValue;
 pub use defaults::RootDependency;
+pub use defaults::RootRead;
 pub use defaults::RootResolver;
 pub use defaults::ValueOrigin;
 pub use manager::ConfigManager;

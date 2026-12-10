@@ -56,7 +56,7 @@ pub enum ConfigError {
     NoRootConfig { key: String, root_key: String },
     #[error("'{key}' falls back to '{root_key}', which is not a key in the root config")]
     UnknownRootKey { key: String, root_key: String },
-    #[error("'{key}' uses a from_root default ('{root_key}'), which is not allowed in the root config itself")]
+    #[error("'{key}' falls back to the root config key '{root_key}', which is not allowed in the root config itself")]
     FromRootInRootConfig { key: String, root_key: String },
     #[error("Mapper directories mappers/{first} and mappers/{second} both use the environment variable prefix {prefix}; rename one of them")]
     EnvPrefixCollision {
