@@ -1994,7 +1994,7 @@ async fn a_sub_operation_is_triggered_on_the_same_entity_as_the_calling_command(
 }
 
 #[tokio::test]
-async fn a_service_workflow_reads_the_twin_of_the_service_its_command_targets() {
+async fn a_service_workflow_reads_the_data_of_the_service_its_command_targets() {
     let mut nodered = EntityMetadata::new(
         "device/main/service/nodered".parse().unwrap(),
         EntityType::Service,
