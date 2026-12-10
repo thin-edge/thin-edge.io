@@ -394,7 +394,7 @@ async fn custom_mapper_keys_are_overridden_by_env_variables() {
     "1234"
 )]
 #[case::az("az", "TEDGE_AZ_URL", "mappers.az.url", "example.com")]
-#[case::aws("aws", "TEDGE_AWS_URL", "mappers.aws.url", "example.com:8883")]
+#[case::aws("aws", "TEDGE_AWS_URL", "mappers.aws.url", "example.com")]
 #[tokio::test]
 async fn builtin_mapper_keys_are_overridden_by_the_env_variables_of_the_legacy_cloud_key(
     #[case] mapper: &str,

@@ -87,7 +87,7 @@ async fn explicit_device_id_beats_the_certificate_common_name_unlike_tedge_confi
 
 #[rstest]
 fn cloud_schema_has_the_same_keys_as_tedge_config_plus_cloud_type(
-    #[values("c8y", "az")] cloud: &str,
+    #[values("c8y", "az", "aws")] cloud: &str,
 ) {
     let mut legacy: Vec<_> = legacy_docs(&format!("{cloud}.")).into_keys().collect();
     legacy.push(format!("{cloud}.cloud_type"));
@@ -98,7 +98,9 @@ fn cloud_schema_has_the_same_keys_as_tedge_config_plus_cloud_type(
 }
 
 #[rstest]
-fn cloud_keys_have_the_same_docs_and_examples_as_tedge_config(#[values("c8y", "az")] cloud: &str) {
+fn cloud_keys_have_the_same_docs_and_examples_as_tedge_config(
+    #[values("c8y", "az", "aws")] cloud: &str,
+) {
     let legacy = legacy_docs(&format!("{cloud}."));
     for (key, docs) in cloud_docs(cloud) {
         if key == format!("{cloud}.cloud_type") {
@@ -112,14 +114,17 @@ fn cloud_keys_have_the_same_docs_and_examples_as_tedge_config(#[values("c8y", "a
         } else {
             assert_eq!(&doc, legacy_doc, "docs of {key}");
         }
-        assert_eq!(&examples, legacy_examples, "examples of {key}");
+        // The clouds share one device table, which has c8y's example
+        if key != "aws.device.key_uri" {
+            assert_eq!(&examples, legacy_examples, "examples of {key}");
+        }
     }
 }
 
 #[rstest]
 #[tokio::test]
 async fn cloud_keys_have_the_same_defaults_as_tedge_config(
-    #[values("c8y", "az")] cloud: &str,
+    #[values("c8y", "az", "aws")] cloud: &str,
     #[values(true, false)] with_root_cert: bool,
 ) {
     let dir = config_dir_with_mapper(cloud, "");
@@ -189,8 +194,8 @@ async fn c8y_values_in_the_mapper_file_read_the_same_as_tedge_config(#[case] map
 #[case::topics_as_array("topics = [\"te/+/+/+/+/m/+\", \"te/+/+/+/+/e/+\"]")]
 #[case::topics_as_comma_separated_string("topics = \"te/+/+/+/+/m/+, te/+/+/+/+/e/+\"")]
 #[tokio::test]
-async fn az_values_in_the_mapper_file_read_the_same_as_tedge_config(
-    #[values("az")] cloud: &str,
+async fn az_and_aws_values_in_the_mapper_file_read_the_same_as_tedge_config(
+    #[values("az", "aws")] cloud: &str,
     #[case] mapper_toml: &str,
 ) {
     let dir = config_dir_with_mapper(cloud, &format!("{mapper_toml}\n"));
@@ -326,7 +331,7 @@ async fn c8y_entity_store_keys_read_the_mapper_file(
 )]
 #[tokio::test]
 async fn cloud_device_id_falls_back_like_tedge_config(
-    #[values("c8y", "az")] cloud: &str,
+    #[values("c8y", "az", "aws")] cloud: &str,
     #[case] root_cert: RootCert,
     #[case] mapper_toml: &str,
     #[case] tedge_toml: &str,
@@ -356,7 +361,7 @@ async fn cloud_device_id_falls_back_like_tedge_config(
 #[rstest]
 #[tokio::test]
 async fn explicit_cloud_device_id_beats_the_certificate_common_name_unlike_tedge_config(
-    #[values("c8y", "az")] cloud: &str,
+    #[values("c8y", "az", "aws")] cloud: &str,
 ) {
     let dir = config_dir_with_mapper(cloud, "[device]\nid = \"explicit\"\n");
     write_certificate(&dir, "device-certs/tedge-certificate.pem", "from-cert");
