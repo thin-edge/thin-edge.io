@@ -19,6 +19,7 @@ pub struct MqttSubscribeCommand {
     pub topic: SimpleTopicFilter,
     pub qos: QoS,
     pub hide_topic: bool,
+    pub show_qos: bool,
     pub base64: bool,
     pub client_id: String,
     pub auth_config: TEdgeMqttClientAuthConfig,
@@ -98,6 +99,8 @@ async fn subscribe(cmd: &MqttSubscribeCommand) -> Result<(), anyhow::Error> {
 
         let line = if cmd.hide_topic {
             format!("{payload}\n")
+        } else if cmd.show_qos {
+            format!("[{}][{:?}] {payload}\n", message.topic, message.qos)
         } else {
             format!("[{}] {payload}\n", message.topic)
         };
@@ -158,6 +161,7 @@ mod tests {
             topic: SimpleTopicFilter::new("test/#").unwrap(),
             qos: QoS::AtMostOnce,
             hide_topic: false,
+            show_qos: false,
             base64: false,
             client_id: client_id.to_string(),
             auth_config: TEdgeMqttClientAuthConfig::default(),

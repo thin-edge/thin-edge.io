@@ -57,6 +57,29 @@ receiving binary payload with tedge mqtt
     ${messages}=    Execute Command    tedge mqtt sub --base64 te/device/main///m/ --count 1
     Should Contain    ${messages}    eyAidGVtcGVyYXR1cmUiOiAzMC4yLCAiaHVtaWRpdHkiOiAyMyB9
 
+tedge mqtt sub subscribe with given QoS
+    # The QoS of Payload Messages sent in response to a Subscription
+    # MUST be the minimum of the QoS of the originally published message
+    # and the maximum QoS granted by the Server
+    Execute Command    tedge mqtt pub -r test/qos/0 "one" --qos 0
+    Execute Command    tedge mqtt pub -r test/qos/1 "two" --qos 1
+    Execute Command    tedge mqtt pub -r test/qos/2 "three" --qos 2
+
+    ${output}=    Execute Command    tedge mqtt sub "test/qos/+" --count 3 --qos 0 --show-qos
+    Should Contain    ${output}    [test/qos/0][AtMostOnce] one
+    Should Contain    ${output}    [test/qos/1][AtMostOnce] two
+    Should Contain    ${output}    [test/qos/2][AtMostOnce] three
+
+    ${output}=    Execute Command    tedge mqtt sub "test/qos/+" --count 3 --qos 1 --show-qos
+    Should Contain    ${output}    [test/qos/0][AtMostOnce] one
+    Should Contain    ${output}    [test/qos/1][AtLeastOnce] two
+    Should Contain    ${output}    [test/qos/2][AtLeastOnce] three
+
+    ${output}=    Execute Command    tedge mqtt sub "test/qos/+" --count 3 --qos 2 --show-qos
+    Should Contain    ${output}    [test/qos/0][AtMostOnce] one
+    Should Contain    ${output}    [test/qos/1][AtLeastOnce] two
+    Should Contain    ${output}    [test/qos/2][ExactlyOnce] three
+
 
 *** Keywords ***
 Validate duration
