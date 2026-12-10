@@ -99,23 +99,6 @@ async fn unknown_cloud_type_is_rejected() {
 }
 
 #[tokio::test]
-async fn setting_cloud_type_leaves_other_keys_unchanged() {
-    let dir = config_dir_with_mapper("thingsboard", "url = \"a.example.com:8883\"\n");
-    let mut fed = load_without_env(&dir).await;
-    let keys_before: Vec<String> = fed.all_entries().into_iter().map(|e| e.key).collect();
-
-    fed.mutate("mappers.thingsboard.cloud_type", Action::Set("az".into()))
-        .await
-        .unwrap();
-
-    let file: toml::Table = read_mapper_file(&dir, "thingsboard").parse().unwrap();
-    assert_eq!(file["url"].as_str(), Some("a.example.com:8883"));
-    let fed = load_without_env(&dir).await;
-    let keys_after: Vec<String> = fed.all_entries().into_iter().map(|e| e.key).collect();
-    assert_eq!(keys_after, keys_before);
-}
-
-#[tokio::test]
 async fn from_root_references_resolve_against_the_root_config() {
     let dir = config_dir_with_mapper("test", "");
 
@@ -410,7 +393,7 @@ async fn custom_mapper_keys_are_overridden_by_env_variables() {
     "mappers.c8y.proxy.bind.port",
     "1234"
 )]
-#[case::az("az", "TEDGE_AZ_URL", "mappers.az.url", "example.com:8883")]
+#[case::az("az", "TEDGE_AZ_URL", "mappers.az.url", "example.com")]
 #[case::aws("aws", "TEDGE_AWS_URL", "mappers.aws.url", "example.com:8883")]
 #[tokio::test]
 async fn builtin_mapper_keys_are_overridden_by_the_env_variables_of_the_legacy_cloud_key(

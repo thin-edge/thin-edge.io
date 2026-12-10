@@ -1,6 +1,7 @@
 //! Differential tests pinning the facet schemas to the `tedge_config` tables
 //! they transliterate, until `tedge_config` is deleted
 
+use camino::Utf8Path;
 use rstest::rstest;
 use std::collections::BTreeMap;
 use std::str::FromStr;
@@ -11,10 +12,11 @@ use tedge_config_engine::federated::FederatedConfig;
 use tedge_config_engine::ConfigManager;
 use tedge_config_engine::ConfigSchema;
 use tedge_config_engine::EnvOverrides;
+use tedge_config_engine::KeyEntry;
 use tedge_test_utils::fs::TempTedgeDir;
 use tedge_utils::paths::TedgePaths;
 
-use crate::c8y::C8yMapperConfig;
+use crate::cloud_schema::CloudSchema;
 use crate::root::RootConfig;
 
 #[test]
@@ -83,27 +85,29 @@ async fn explicit_device_id_beats_the_certificate_common_name_unlike_tedge_confi
     );
 }
 
-#[test]
-fn c8y_schema_has_the_same_keys_as_tedge_config_plus_cloud_type() {
-    let mut legacy: Vec<_> = legacy_docs("c8y.").into_keys().collect();
-    legacy.push("c8y.cloud_type".to_owned());
+#[rstest]
+fn cloud_schema_has_the_same_keys_as_tedge_config_plus_cloud_type(
+    #[values("c8y", "az")] cloud: &str,
+) {
+    let mut legacy: Vec<_> = legacy_docs(&format!("{cloud}.")).into_keys().collect();
+    legacy.push(format!("{cloud}.cloud_type"));
     legacy.sort();
-    let ours: Vec<_> = c8y_docs().into_keys().collect();
+    let ours: Vec<_> = cloud_docs(cloud).into_keys().collect();
 
     assert_eq!(ours, legacy);
 }
 
-#[test]
-fn c8y_keys_have_the_same_docs_and_examples_as_tedge_config() {
-    let legacy = legacy_docs("c8y.");
-    for (key, docs) in c8y_docs() {
-        if key == "c8y.cloud_type" {
+#[rstest]
+fn cloud_keys_have_the_same_docs_and_examples_as_tedge_config(#[values("c8y", "az")] cloud: &str) {
+    let legacy = legacy_docs(&format!("{cloud}."));
+    for (key, docs) in cloud_docs(cloud) {
+        if key == format!("{cloud}.cloud_type") {
             continue;
         }
         let (doc, examples) = docs;
         let (legacy_doc, legacy_examples) = &legacy[&key];
         // device.id goes on to say where its default comes from
-        if key == "c8y.device.id" {
+        if key == format!("{cloud}.device.id") {
             assert!(doc.starts_with(legacy_doc), "docs of {key}: {doc}");
         } else {
             assert_eq!(&doc, legacy_doc, "docs of {key}");
@@ -112,11 +116,21 @@ fn c8y_keys_have_the_same_docs_and_examples_as_tedge_config() {
     }
 }
 
+#[rstest]
 #[tokio::test]
-async fn c8y_keys_have_the_same_defaults_as_tedge_config() {
-    let dir = config_dir_with_c8y_mapper("");
+async fn cloud_keys_have_the_same_defaults_as_tedge_config(
+    #[values("c8y", "az")] cloud: &str,
+    #[values(true, false)] with_root_cert: bool,
+) {
+    let dir = config_dir_with_mapper(cloud, "");
+    if with_root_cert {
+        write_certificate(&dir, "device-certs/tedge-certificate.pem", "root-cn");
+    }
 
-    assert_eq!(read_c8y(&dir).await, read_legacy(&dir, &c8y_keys()).await);
+    assert_eq!(
+        read_cloud(&dir, cloud).await,
+        read_legacy(&dir, &cloud_keys(cloud)).await
+    );
 }
 
 #[rstest]
@@ -153,9 +167,66 @@ async fn c8y_keys_have_the_same_defaults_as_tedge_config() {
 #[case::http_and_mqtt("http = \"http.example.com:1234\"\nmqtt = \"mqtt.example.com\"")]
 #[tokio::test]
 async fn c8y_values_in_the_mapper_file_read_the_same_as_tedge_config(#[case] mapper_toml: &str) {
-    let dir = config_dir_with_c8y_mapper(&format!("{mapper_toml}\n"));
+    let dir = config_dir_with_mapper("c8y", &format!("{mapper_toml}\n"));
 
-    assert_eq!(read_c8y(&dir).await, read_legacy(&dir, &c8y_keys()).await);
+    assert_eq!(
+        read_cloud(&dir, "c8y").await,
+        read_legacy(&dir, &cloud_keys("c8y")).await
+    );
+}
+
+#[rstest]
+#[case::url("url = \"example.azure-devices.net\"")]
+#[case::root_cert_path("root_cert_path = \"/etc/tedge/cloud-root.pem\"")]
+#[case::device_paths("[device]\nkey_path = \"/tmp/key.pem\"\ncert_path = \"/tmp/cert.pem\"\ncsr_path = \"/tmp/x.csr\"")]
+#[case::device_pkcs11("[device]\nkey_uri = \"pkcs11:token=t\"\nkey_pin = \"1234\"")]
+#[case::timestamp("[mapper]\ntimestamp = false\ntimestamp_format = \"rfc-3339\"")]
+#[case::timestamp_format_without_a_dash("[mapper]\ntimestamp_format = \"rfc3339\"")]
+#[case::timestamp_format_unix("[mapper]\ntimestamp_format = \"unix\"")]
+#[case::max_payload_size("[mapper.mqtt]\nmax_payload_size = 1024")]
+#[case::bridge_values("[bridge]\ntopic_prefix = \"other\"\nkeepalive_interval = \"2m\"")]
+#[case::keepalive_in_seconds("[bridge]\nkeepalive_interval = 90")]
+#[case::topics_as_array("topics = [\"te/+/+/+/+/m/+\", \"te/+/+/+/+/e/+\"]")]
+#[case::topics_as_comma_separated_string("topics = \"te/+/+/+/+/m/+, te/+/+/+/+/e/+\"")]
+#[tokio::test]
+async fn az_values_in_the_mapper_file_read_the_same_as_tedge_config(
+    #[values("az")] cloud: &str,
+    #[case] mapper_toml: &str,
+) {
+    let dir = config_dir_with_mapper(cloud, &format!("{mapper_toml}\n"));
+
+    assert_eq!(
+        read_cloud(&dir, cloud).await,
+        read_legacy(&dir, &cloud_keys(cloud)).await
+    );
+}
+
+#[tokio::test]
+async fn az_profile_keys_read_their_own_mapper_file() {
+    let dir = config_dir_with_mapper("az", "url = \"base.azure-devices.net\"\n");
+    dir.dir("mappers")
+        .dir("az.eu")
+        .file("mapper.toml")
+        .with_raw_content(
+            "url = \"eu.azure-devices.net\"\n\n[mapper]\ntimestamp_format = \"rfc-3339\"\n",
+        );
+
+    let fed = federated_config(&dir).await;
+    let ours: BTreeMap<_, _> = cloud_keys("az")
+        .into_iter()
+        .map(|key| {
+            let key = key.replacen("az.", "az.profiles.eu.", 1);
+            let value = fed.read(&format!("mappers.{key}")).ok().flatten();
+            (key, value)
+        })
+        .collect();
+    let legacy_keys: Vec<_> = ours.keys().cloned().collect();
+
+    assert_eq!(
+        ours["az.profiles.eu.url"].as_deref(),
+        Some("eu.azure-devices.net")
+    );
+    assert_eq!(ours, read_legacy(&dir, &legacy_keys).await);
 }
 
 #[rstest]
@@ -173,7 +244,7 @@ async fn c8y_entity_store_keys_read_the_mapper_file(
 ) {
     use tedge_config::tedge_toml::tedge_config::mapper_config::C8yMapperSpecificConfig;
 
-    let dir = config_dir_with_c8y_mapper(&format!("{mapper_toml}\n"));
+    let dir = config_dir_with_mapper("c8y", &format!("{mapper_toml}\n"));
     let fed = federated_config(&dir).await;
     let legacy = TEdgeConfig::load(dir.path())
         .await
@@ -254,7 +325,8 @@ async fn c8y_entity_store_keys_read_the_mapper_file(
     Read::Value("manual".into())
 )]
 #[tokio::test]
-async fn c8y_device_id_falls_back_like_tedge_config(
+async fn cloud_device_id_falls_back_like_tedge_config(
+    #[values("c8y", "az")] cloud: &str,
     #[case] root_cert: RootCert,
     #[case] mapper_toml: &str,
     #[case] tedge_toml: &str,
@@ -263,7 +335,7 @@ async fn c8y_device_id_falls_back_like_tedge_config(
     let dir = TempTedgeDir::new();
     dir.file("tedge.toml").with_raw_content(tedge_toml);
     dir.dir("mappers")
-        .dir("c8y")
+        .dir(cloud)
         .file("mapper.toml")
         .with_raw_content(&mapper_toml.replace("CONFIG_DIR", dir.path().as_str()));
     let root_cert_path = "device-certs/tedge-certificate.pem";
@@ -275,26 +347,24 @@ async fn c8y_device_id_falls_back_like_tedge_config(
     write_certificate(&dir, "own-cert.pem", "own-cn");
     write_corrupt_certificate(&dir, "corrupt.pem");
 
-    let (ours, legacy) = read_both(&dir, "mappers.c8y.device.id", "c8y.device.id").await;
+    let key = format!("{cloud}.device.id");
+    let (ours, legacy) = read_both(&dir, &format!("mappers.{key}"), &key).await;
     assert_eq!(ours, expected);
     assert_eq!(ours, legacy);
 }
 
+#[rstest]
 #[tokio::test]
-async fn explicit_c8y_device_id_beats_the_certificate_common_name_unlike_tedge_config() {
-    let dir = config_dir_with_c8y_mapper("[device]\nid = \"explicit\"\n");
+async fn explicit_cloud_device_id_beats_the_certificate_common_name_unlike_tedge_config(
+    #[values("c8y", "az")] cloud: &str,
+) {
+    let dir = config_dir_with_mapper(cloud, "[device]\nid = \"explicit\"\n");
     write_certificate(&dir, "device-certs/tedge-certificate.pem", "from-cert");
 
-    let fed = federated_config(&dir).await;
-    let keys = ["c8y.device.id".to_owned()];
-    assert_eq!(
-        fed.read("mappers.c8y.device.id").unwrap().as_deref(),
-        Some("explicit")
-    );
-    assert_eq!(
-        read_legacy(&dir, &keys).await["c8y.device.id"].as_deref(),
-        Some("from-cert")
-    );
+    let key = format!("{cloud}.device.id");
+    let (ours, legacy) = read_both(&dir, &format!("mappers.{key}"), &key).await;
+    assert_eq!(ours, Read::Value("explicit".into()));
+    assert_eq!(legacy, Read::Value("from-cert".into()));
 }
 
 #[rstest]
@@ -305,7 +375,7 @@ async fn c8y_endpoints_default_to_the_url_with_their_own_port(
     #[case] key: &str,
     #[case] expected: &str,
 ) {
-    let dir = config_dir_with_c8y_mapper("url = \"example.cumulocity.com\"\n");
+    let dir = config_dir_with_mapper("c8y", "url = \"example.cumulocity.com\"\n");
 
     let fed = federated_config(&dir).await;
 
@@ -565,14 +635,21 @@ fn root_docs(prefix: &str) -> BTreeMap<String, (String, Vec<String>)> {
         .collect()
 }
 
-/// Docs and examples of every c8y schema key, named as tedge_config names it
-fn c8y_docs() -> BTreeMap<String, (String, Vec<String>)> {
-    schema_docs::<C8yMapperConfig>("c8y.")
+/// Docs and examples of every key of `cloud`'s schema, named as tedge_config
+/// names it
+fn cloud_docs(cloud: &str) -> BTreeMap<String, (String, Vec<String>)> {
+    let entries = CloudSchema::from_name(cloud).entries(Utf8Path::new("/etc/tedge"));
+    entry_docs(entries, &format!("{cloud}."))
 }
 
 fn schema_docs<S: ConfigSchema>(key_prefix: &str) -> BTreeMap<String, (String, Vec<String>)> {
-    ConfigManager::from_schema::<S>(std::path::Path::new("/etc/tedge"))
-        .key_entries::<S::Dto>()
+    let entries =
+        ConfigManager::from_schema::<S>(std::path::Path::new("/etc/tedge")).key_entries::<S::Dto>();
+    entry_docs(entries, key_prefix)
+}
+
+fn entry_docs(entries: Vec<KeyEntry>, key_prefix: &str) -> BTreeMap<String, (String, Vec<String>)> {
+    entries
         .into_iter()
         .map(|e| {
             let examples = e.examples.iter().map(|v| v.to_string()).collect();
@@ -673,22 +750,25 @@ fn write_certificate(dir: &TempTedgeDir, path: &str, common_name: &str) {
     std::fs::write(path, cert.certificate_pem_string().unwrap()).unwrap();
 }
 
-/// The c8y keys whose tedge_config key string reads the c8y table
+/// The keys of `cloud` whose tedge_config key string reads the mapper file
 ///
 /// tedge_config's `c8y.entity_store.*` key strings are deprecated names of
 /// `agent.entity_store.*`, so they never read the `entity_store` table of the
 /// mapper file; [c8y_entity_store_keys_read_the_mapper_file] covers them
-fn c8y_keys() -> Vec<String> {
-    c8y_docs()
+fn cloud_keys(cloud: &str) -> Vec<String> {
+    cloud_docs(cloud)
         .into_keys()
-        .filter(|key| key != "c8y.cloud_type" && !key.starts_with("c8y.entity_store."))
+        .filter(|key| {
+            *key != format!("{cloud}.cloud_type") && !key.starts_with("c8y.entity_store.")
+        })
         .collect()
 }
 
-/// Reads every c8y key through `mappers.c8y.`, named as tedge_config names it
-async fn read_c8y(dir: &TempTedgeDir) -> BTreeMap<String, Option<String>> {
+/// Reads every key of `cloud` through `mappers.<cloud>.`, named as
+/// tedge_config names it
+async fn read_cloud(dir: &TempTedgeDir, cloud: &str) -> BTreeMap<String, Option<String>> {
     let fed = federated_config(dir).await;
-    c8y_keys()
+    cloud_keys(cloud)
         .into_iter()
         .map(|key| {
             let value = fed.read(&format!("mappers.{key}")).ok().flatten();
@@ -697,11 +777,11 @@ async fn read_c8y(dir: &TempTedgeDir) -> BTreeMap<String, Option<String>> {
         .collect()
 }
 
-fn config_dir_with_c8y_mapper(mapper_toml: &str) -> TempTedgeDir {
+fn config_dir_with_mapper(name: &str, mapper_toml: &str) -> TempTedgeDir {
     let dir = TempTedgeDir::new();
     dir.file("tedge.toml");
     dir.dir("mappers")
-        .dir("c8y")
+        .dir(name)
         .file("mapper.toml")
         .with_raw_content(mapper_toml);
     dir
