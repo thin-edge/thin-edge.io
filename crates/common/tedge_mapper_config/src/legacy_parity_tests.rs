@@ -215,7 +215,6 @@ async fn c8y_entity_store_keys_read_the_mapper_file(
     ROOT_ID,
     Read::Value("own-cn".into())
 )]
-#[ignore = "fixed in the next commits"]
 #[case::fails_when_its_own_certificate_is_missing(
     RootCert::Valid,
     MISSING_CERT,
@@ -228,7 +227,6 @@ async fn c8y_entity_store_keys_read_the_mapper_file(
     ROOT_ID,
     Read::Value("manual".into())
 )]
-#[ignore = "fixed in the next commits"]
 #[case::fails_when_its_own_certificate_is_corrupt(
     RootCert::Valid,
     CORRUPT_CERT,
@@ -248,7 +246,6 @@ async fn c8y_entity_store_keys_read_the_mapper_file(
     ROOT_ID,
     Read::Value("manual".into())
 )]
-#[ignore = "fixed in the next commits"]
 #[case::fails_without_a_certificate(RootCert::Missing, "", NO_ROOT_ID, Read::Failed)]
 #[case::from_the_root_id_without_a_certificate(
     RootCert::Missing,

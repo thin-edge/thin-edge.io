@@ -12,14 +12,14 @@ tedge_config_engine_macro::define_config! {
         /// unique and is derived from the device certificate.
         ///
         /// When not set, it is the common name of the certificate at this
-        /// mapper's device.cert_path, or the root device.id if that
-        /// certificate can't be read.
+        /// mapper's device.cert_path. If that certificate can't be read, it is
+        /// the device.id set in tedge.toml or the environment.
         #[tedge_config(
             example = "Raspberrypi-4d18303a-6d3a-11eb-b1a6-175f6bb72665",
             exposable,
             default(
                 from_key_via(key = "cert_path", function = "certificate_common_name"),
-                from_root = "device.id",
+                from_root_explicit = "device.id",
             )
         )]
         id: String,
