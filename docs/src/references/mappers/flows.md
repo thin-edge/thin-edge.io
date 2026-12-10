@@ -25,7 +25,7 @@ which rule how to consume, transform and produce MQTT messages.
   - The focus is on message transformation, format conversion, content extraction and completion as well as filtering and redacting.
 - A *connector* is used by the mapper to consume messages from a source and produce messages to a sink.
   - Messages can be consumed from MQTT, files and background processes.
-  - Transformed messages can be published over MQTT or appended to files.
+  - Transformed messages can be published over MQTT or written to files.
 - A *flow* applies a chain of transformation *steps* to input messages producing fully processed output messages.
   - The *flows* put things in motion, actually interacting with the system, consuming and producing messages.
   - Messages received on a flow are passed to the first step; and the transformed messages, if any,
@@ -103,17 +103,25 @@ A message can also contain protocol specific metadata (currently, only MQTT rela
 These metadata are set when the message is received from MQTT (flow input).
 and used by the flow when the message is to be published over MQTT (flow output).
 
+A message can also define the file where it is written, when the flow output is a directory (see [output connectors](#output-connectors)).
+When set, the `file` property of a message must have the shape of `FileInfo`.
+
 ```ts
 type Message = {
   topic: string,
   payload: Uint8Array,
   time: Date,
-  mqtt?: MqttInfo
+  mqtt?: MqttInfo,
+  file?: FileInfo
 }
 
 type MqttInfo = {
   qos?: 0 | 1 | 2,  // default is 1
   retain?: boolean  // default is false
+}
+
+type FileInfo = {
+  name: string  // path of the file, relative to the directory of the file output
 }
 ```
 
@@ -299,6 +307,9 @@ Parameter values can be used to parameterize the following parts of a flow:
 - Flow output
   - `output.mqtt.topic` 
   - `output.file.path` 
+  - `output.file.dir`
+
+The `format` of a file output cannot be set by a parameter: it only takes a literal value.
 
 :::note
 Substitution rules differ slightly when applied to `config` objects compared to topics, commands, paths and intervals.
@@ -455,7 +466,7 @@ path = "/var/log/some-app.log"
 
 ### Output connectors
 
-Transformed messages and errors can be published over MQTT or appended to files.
+Transformed messages and errors can be published over MQTT or written to files.
 
 The default is to publish the transformed messages over MQTT on the topics specified by each message.
 And to direct all the errors to a specific topic, the `te/error` topic.
@@ -480,10 +491,85 @@ accept_topics = "c8y/#"
 path = "/var/run/tedge/flows.log"
 ```
 
+The `format` of a file output sets how messages are written to the file:
+
+- `lines` (the default): each message is appended to the file as a line of text, using the format `[topic] payload`.
+- `bytes`: the message payload bytes are written as-is, without the topic or a trailing newline.
+  This is useful to produce binary files, such as images or parquet files, from the output of a flow.
+
+With the `bytes` format, each message replaces the content of the file,
+so only the last message of a batch of transformed messages is written.
+The mapper logs a warning when a batch holds more than one message.
+The file is written atomically,
+so other processes never read a partially written file.
+
+```toml
+[output.file]
+path = "/var/tedge/measurements.parquet"
+format = "bytes"
+```
+
+As the file is replaced by writing a temporary file in the same directory and renaming it:
+
+- the directory containing the file must already exist,
+  and the mapper user (e.g. `tedge`) requires read, write and execute permission on that directory,
+  and not only write permission on the file itself
+- the file is re-created on each write,
+  so any custom ownership or permissions applied to an existing file are not preserved
+- processes which keep the file open (e.g. `tail -f`) continue to read the previous version of the file
+- the path must not be a symbolic link:
+  a message is not written to a symbolic link, and an error is logged by the mapper
+
+The `bytes` format is intended for outputs which are written occasionally, such as periodic exports.
+It is not suited to high-rate message outputs, as each write creates a temporary file and renames it.
+
+The `bytes` format can only be used for `[output.file]`.
+Errors are always appended to an `[errors.file]` using the `lines` format:
+a flow which sets `format = "bytes"` for `[errors.file]` is rejected,
+as each error would overwrite the previous one.
+
+Instead of a single file, a file output can be configured with a directory (`dir`).
+The flow steps then decide in which file of that directory each message is written, using the `file.name` property of the message.
+The name is a path relative to the directory, which can include sub-directories (created as needed),
+for example to partition the output of a flow by date.
+Only one of `path` and `dir` can be set, and the `format` applies to each file.
+
+```toml
+[output.file]
+dir = "/var/tedge/export"
+format = "bytes"
+```
+
+```js
+export function onInterval(time, context) {
+  const date = time.toISOString().slice(0, 10)
+  return [{
+    topic: "export",
+    payload: exportedData,
+    file: { name: `date=${date}/measurements.parquet` },
+  }]
+}
+```
+
+The file name is checked, so a flow cannot write files outside of the directory:
+- the name must be a relative path, without empty, `.` or `..` path segments, and without backslash or control characters
+- symbolic links below the directory are rejected, for the sub-directories as well as for the file itself
+- an existing file can only be written if it is a regular file
+
+Messages without a valid file name are not written, and an error is logged by the mapper.
+As sub-directories are created as needed, avoid deriving file names directly from untrusted message content,
+which could create an unbounded number of files and directories.
+The directory itself must already exist, and should not be writable by other users than the mapper user,
+as the checks cannot prevent a concurrent process from replacing a sub-directory with a symbolic link.
+Errors cannot be written to a directory, as error messages have no file name.
+The builtin steps keep the file name of the messages they transform,
+and the `group-measurements` step only groups messages written to the same file.
+
 #### Loop detection
 
 By default, the mapper prevents a flow from consuming its own output:
 - A flow is rejected when its `[output.mqtt]` topic or `[output.file]` path matches one of its input topics or files.
+  A `[output.file]` directory is not checked against the input files.
 - When the output topics are set by the transformation steps,
   the mapper drops at runtime any output message published on one of the flow input topics,
   and logs an error.
@@ -628,6 +714,7 @@ Add a timestamp to JSON messages
 ### `group-measurements`
 
 Group [%%te%% measurements](../../../understand/thin-edge-json/#measurements) observed during a time-window.
+Measurements are only grouped with measurements received on the same topic and written to the same file (when the flow output is a directory).
 
 - `{ builtin = "group-measurements", config = { time_window = "500ms" }, interval = "1s"}`
 

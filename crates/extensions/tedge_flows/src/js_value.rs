@@ -2,6 +2,7 @@ use crate::flow::epoch_ms;
 use crate::flow::from_epoch_ms;
 use crate::flow::FlowError;
 use crate::flow::Message;
+use crate::flow::MessageFile;
 use crate::Transport;
 use rquickjs::Ctx;
 use rquickjs::FromJs;
@@ -125,11 +126,15 @@ impl From<Message> for JsonValue {
                 ("retain", JsonValue::Bool(retain)),
             ]),
         });
+        let file = value
+            .file
+            .map(|file| JsonValue::object([("name", JsonValue::string(file.name))]));
         JsonValue::object([
             ("topic", JsonValue::string(value.topic)),
             ("payload", payload),
             ("time", JsonValue::option(value.timestamp)),
             ("mqtt", JsonValue::option(mqtt)),
+            ("file", JsonValue::option(file)),
         ])
     }
 }
@@ -210,6 +215,15 @@ impl TryFrom<BTreeMap<String, JsonValue>> for Message {
             _ => None,
         };
 
+        let file = match value.remove("file") {
+            None | Some(JsonValue::Null) => None,
+            Some(JsonValue::Object(mut file)) => match (file.remove("name"), file.is_empty()) {
+                (Some(JsonValue::String(name)), true) => Some(MessageFile { name }),
+                _ => return Err(unexpected_file_property()),
+            },
+            Some(_) => return Err(unexpected_file_property()),
+        };
+
         let transport = OptionalTransport::from_value(value)?;
 
         Ok(Message {
@@ -217,8 +231,15 @@ impl TryFrom<BTreeMap<String, JsonValue>> for Message {
             payload,
             timestamp,
             transport,
+            file,
         })
     }
+}
+
+fn unexpected_file_property() -> FlowError {
+    FlowError::UnsupportedMessage(
+        "Unexpected 'file' property. Expected an object with a 'name' string property".to_string(),
+    )
 }
 
 impl TryFrom<JsonValue> for Message {
@@ -390,5 +411,96 @@ impl JsonValue {
     pub(crate) fn display(value: Value<'_>) -> String {
         let json = serde_json::Value::from(JsonValue::from_js_value(value).unwrap_or_default());
         serde_json::to_string_pretty(&json).unwrap()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use test_case::test_case;
+
+    #[test]
+    fn message_file_name_is_parsed() {
+        let file = file_object(&[("name", JsonValue::String("a/b.bin".to_string()))]);
+
+        let message = Message::try_from(message_object(Some(file))).unwrap();
+
+        assert_eq!(
+            message.file,
+            Some(MessageFile {
+                name: "a/b.bin".to_string()
+            })
+        );
+        assert!(message.transport.is_none());
+    }
+
+    #[test_case(None; "missing")]
+    #[test_case(Some(JsonValue::Null); "null")]
+    fn message_file_is_optional(file: Option<JsonValue>) {
+        let message = Message::try_from(message_object(file)).unwrap();
+        assert_eq!(message.file, None);
+    }
+
+    #[test_case(JsonValue::String("a.bin".to_string()); "not an object")]
+    #[test_case(file_object(&[]); "no name")]
+    #[test_case(file_object(&[("name", JsonValue::Number(1.into()))]); "name not a string")]
+    #[test_case(file_object(&[
+        ("name", JsonValue::String("a.bin".to_string())),
+        ("path", JsonValue::String("/tmp".to_string())),
+    ]); "unexpected property")]
+    fn invalid_message_file_is_rejected(file: JsonValue) {
+        assert!(
+            matches!(
+                Message::try_from(message_object(Some(file.clone()))),
+                Err(FlowError::UnsupportedMessage(_))
+            ),
+            "{file:?} should be rejected"
+        );
+    }
+
+    #[test]
+    fn message_file_is_passed_to_scripts() {
+        let mut message = Message::new("test/output", "hello");
+        message.file = Some(MessageFile {
+            name: "a/b.bin".to_string(),
+        });
+
+        let JsonValue::Object(mut object) = JsonValue::from(message) else {
+            panic!("a message is converted into an object");
+        };
+
+        assert_eq!(
+            object.remove("file"),
+            Some(file_object(&[(
+                "name",
+                JsonValue::String("a/b.bin".to_string())
+            )]))
+        );
+    }
+
+    fn message_object(file: Option<JsonValue>) -> BTreeMap<String, JsonValue> {
+        let mut object = BTreeMap::from([
+            (
+                "topic".to_string(),
+                JsonValue::String("test/output".to_string()),
+            ),
+            (
+                "payload".to_string(),
+                JsonValue::String("hello".to_string()),
+            ),
+        ]);
+        if let Some(file) = file {
+            object.insert("file".to_string(), file);
+        }
+        object
+    }
+
+    fn file_object(properties: &[(&str, JsonValue)]) -> JsonValue {
+        JsonValue::Object(
+            properties
+                .iter()
+                .map(|(key, value)| (key.to_string(), value.clone()))
+                .collect(),
+        )
     }
 }
