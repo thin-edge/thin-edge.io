@@ -838,3 +838,64 @@ async fn a_full_queue_still_lets_the_connection_publish_and_close() {
         );
     }
 }
+
+#[tokio::test]
+async fn oversized_messages_are_discarded() {
+    let broker = mqtt_tests::test_mqtt_broker();
+    let topic = uniquify!("a/test/topic");
+    let payload = "0123456789";
+    let oversize_payload = "01234567890123456789";
+    let max_packet_size = payload.len();
+    let mqtt_config = Config::default()
+        .with_port(broker.port)
+        .with_max_packet_size(max_packet_size)
+        .with_subscriptions(TopicFilter::with_qos(topic, QoS::AtLeastOnce).unwrap());
+    let mut con = Connection::new(&mqtt_config).await.unwrap();
+
+    // Oversized messages are discarded
+    broker.publish(topic, oversize_payload).await.unwrap();
+    assert_eq!(MaybeMessage::Timeout, next_message(&mut con.received).await);
+
+    // Without blocking regular messages
+    broker.publish(topic, payload).await.unwrap();
+    assert_eq!(
+        MaybeMessage::Next(message(topic, payload)),
+        next_message(&mut con.received).await
+    );
+}
+
+#[tokio::test]
+async fn oversized_messages_are_acknowledged() {
+    let broker = mqtt_tests::test_mqtt_broker();
+    let topic = uniquify!("a/test/topic");
+    let session_name = uniquify!("test-client");
+    let payload = "0123456789";
+    let oversized_payload = "01234567890123456789";
+    let max_packet_size = payload.len();
+    let mqtt_config = Config::default()
+        .with_port(broker.port)
+        .with_session_name(session_name)
+        .with_max_packet_size(max_packet_size)
+        .with_subscriptions(TopicFilter::with_qos(topic, QoS::AtLeastOnce).unwrap());
+    let mut con = Connection::new(&mqtt_config).await.unwrap();
+
+    // Oversized messages are discarded
+    broker.publish(topic, oversized_payload).await.unwrap();
+    assert_eq!(MaybeMessage::Timeout, next_message(&mut con.received).await);
+    con.close().await;
+
+    // To check that the oversized message has been properly acknowledged.
+    // - we publish a witness message
+    // - and reconnect with the same session name
+    // - using a max packet size large enough to accept the previously oversized payload.
+    broker.publish(topic, payload).await.unwrap();
+    let mqtt_config = mqtt_config.with_max_packet_size(oversized_payload.len() * 2);
+    let mut con = Connection::new(&mqtt_config).await.unwrap();
+
+    // Only the witness message should be received then
+    assert_eq!(
+        MaybeMessage::Next(message(topic, payload)),
+        next_message(&mut con.received).await
+    );
+    assert_eq!(MaybeMessage::Timeout, next_message(&mut con.received).await);
+}
