@@ -496,6 +496,35 @@ fn auto_log_upload_accepts_same_values_as_tedge_config_auto_log_upload(
 }
 
 #[rstest]
+fn time_format_accepts_same_values_as_tedge_utils_time_format(
+    #[values("rfc-3339", "rfc3339", "unix", "RFC-3339", "")] value: &str,
+) {
+    let ours = crate::TimeFormat::from_str(value)
+        .ok()
+        .map(|v| v.to_string());
+    let theirs = tedge_utils::timestamp::TimeFormat::from_str(value)
+        .ok()
+        .map(|v| v.to_string());
+    assert_eq!(ours, theirs);
+}
+
+#[rstest]
+#[case::rfc3339(
+    crate::TimeFormat::Rfc3339,
+    tedge_utils::timestamp::TimeFormat::Rfc3339
+)]
+#[case::unix(crate::TimeFormat::Unix, tedge_utils::timestamp::TimeFormat::Unix)]
+fn time_format_is_written_to_the_file_as_tedge_config_writes_it(
+    #[case] ours: crate::TimeFormat,
+    #[case] theirs: tedge_utils::timestamp::TimeFormat,
+) {
+    assert_eq!(
+        toml::Value::String(String::from(&ours)),
+        toml::Value::try_from(theirs).unwrap()
+    );
+}
+
+#[rstest]
 fn ip_address_accepts_same_values_as_tedge_config_ip_addr(
     #[values("127.0.0.1", "0.0.0.0", "::1", "fe80::1", "", "localhost", "1.2.3")] value: &str,
 ) {
