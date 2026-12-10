@@ -7,6 +7,7 @@ use tedge_config_engine::ConfigError;
 use tedge_utils::paths::ManagedFile;
 
 use crate::cloud_schema::CloudSchema;
+use crate::cloud_schema::Rejection;
 use crate::CloudType;
 
 /// What changing a mapper's `cloud_type` does to its file
@@ -73,14 +74,20 @@ pub(crate) async fn change_cloud_type(
     let prefix = key.strip_suffix("cloud_type").unwrap_or_default();
     let dropped = drop_keys_outside(new, config_dir, &mut table);
     if !dropped.is_empty() && !force {
-        let dropped: Vec<_> = dropped.iter().map(|k| format!("{prefix}{k}")).collect();
-        return Err(ConfigError::InvalidKeyValue {
+        let deleted = dropped
+            .into_iter()
+            .map(|(dropped_key, rejection)| {
+                let reason = match rejection {
+                    Rejection::UnknownKey => format!("no such {new} setting"),
+                    Rejection::InvalidValue(reason) => reason,
+                };
+                (format!("{prefix}{dropped_key}"), reason)
+            })
+            .collect();
+        return Err(ConfigError::ChangeDeletesKeys {
             key: key.to_owned(),
-            reason: format!(
-                "the {new} schema has no place for these keys, which the change would delete: {}. \
-                 Run the command again with --force to delete them",
-                dropped.join(", ")
-            ),
+            path: file.path().to_owned(),
+            deleted,
         });
     }
     write_table(file, &table).await?;
@@ -88,24 +95,24 @@ pub(crate) async fn change_cloud_type(
 }
 
 /// Deletes the keys of `table` that `schema` doesn't have or whose value it
-/// doesn't accept, returning them
+/// doesn't accept, returning each with why it was deleted
 fn drop_keys_outside(
     schema: CloudSchema,
     config_dir: &Utf8Path,
     table: &mut toml::Table,
-) -> Vec<String> {
+) -> Vec<(String, Rejection)> {
     let mut dropped = Vec::new();
     for (key, value) in leaves(table, "") {
         if key == "cloud_type" {
             continue;
         }
         let mut single = toml::Table::new();
-        insert_at(&mut single, &key, value);
-        if !schema.accepts(config_dir, &key, &single) {
-            dropped.push(key);
+        insert_at(&mut single, &key, value.clone());
+        if let Some(rejection) = schema.rejection(config_dir, &key, &value, &single) {
+            dropped.push((key, rejection));
         }
     }
-    for key in &dropped {
+    for (key, _) in &dropped {
         remove_at(table, key);
     }
     dropped
