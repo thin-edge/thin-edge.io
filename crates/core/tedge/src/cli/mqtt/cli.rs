@@ -128,6 +128,7 @@ impl BuildCommand for TEdgeMqttCli {
                 } => MqttSubscribeCommand {
                     host: config.mqtt.client.host.clone(),
                     port: config.mqtt.client.port.into(),
+                    queue_size: config.mqtt.queue_size,
                     topic,
                     qos,
                     hide_topic,

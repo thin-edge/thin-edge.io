@@ -26,6 +26,7 @@ pub struct MqttSubscribeCommand {
     pub retained_only: bool,
     /// Maximum time spent connecting to the broker. `None` means retry forever.
     pub connection_timeout: Option<Duration>,
+    pub queue_size: u32,
 }
 
 #[derive(Clone, Debug)]
@@ -55,6 +56,7 @@ fn build_config(cmd: &MqttSubscribeCommand) -> Result<mqtt_channel::Config, anyh
         .with_clean_session(true)
         .with_subscriptions(topic)
         .with_max_packet_size(MAX_PACKET_SIZE)
+        .with_queue_capacity(cmd.queue_size as usize)
         .with_connection_timeout(cmd.connection_timeout);
     config.with_client_auth(cmd.auth_config.clone().try_into()?)?;
     Ok(config)
@@ -165,6 +167,7 @@ mod tests {
             duration: None,
             count: None,
             retained_only: false,
+            queue_size: 1024,
             connection_timeout: Some(Duration::from_secs(10)),
         }
     }
