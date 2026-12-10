@@ -21,6 +21,7 @@ mod schema;
 mod seconds;
 mod software_management_api_flag;
 mod templates_set;
+mod time_format;
 mod tls_enable;
 mod topic_prefix;
 
@@ -52,6 +53,7 @@ pub use schema::BUILTIN_MAPPER_NAMES;
 pub use seconds::SecondsOrHumanTime;
 pub use software_management_api_flag::SoftwareManagementApiFlag;
 pub use templates_set::TemplatesSet;
+pub use time_format::TimeFormat;
 pub use tls_enable::TlsEnable;
 pub use topic_prefix::TopicPrefix;
 
