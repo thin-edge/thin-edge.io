@@ -201,32 +201,67 @@ async fn c8y_entity_store_keys_read_the_mapper_file(
 }
 
 #[rstest]
-#[case::from_the_root_certificate(Some("root-cert"), "", "", Some("root-cert"))]
-#[case::from_root_device_id_without_a_certificate(
-    None,
-    "[device]\nid = \"manual\"",
+#[case::from_the_root_certificate(RootCert::Valid, "", NO_ROOT_ID, Read::Value("root-cn".into()))]
+#[case::root_certificate_beats_the_root_id(
+    RootCert::Valid,
     "",
-    Some("manual")
+    ROOT_ID,
+    Read::Value("root-cn".into())
 )]
-#[case::unset_without_a_certificate(None, "", "", None)]
-#[case::from_its_own_certificate(
-    Some("root-cert"),
+#[case::from_its_own_certificate(RootCert::Valid, OWN_CERT, NO_ROOT_ID, Read::Value("own-cn".into()))]
+#[case::own_certificate_beats_the_root_id(
+    RootCert::Valid,
+    OWN_CERT,
+    ROOT_ID,
+    Read::Value("own-cn".into())
+)]
+#[ignore = "fixed in the next commits"]
+#[case::fails_when_its_own_certificate_is_missing(
+    RootCert::Valid,
+    MISSING_CERT,
+    NO_ROOT_ID,
+    Read::Failed
+)]
+#[case::from_the_root_id_when_its_own_certificate_is_missing(
+    RootCert::Valid,
+    MISSING_CERT,
+    ROOT_ID,
+    Read::Value("manual".into())
+)]
+#[ignore = "fixed in the next commits"]
+#[case::fails_when_its_own_certificate_is_corrupt(
+    RootCert::Valid,
+    CORRUPT_CERT,
+    NO_ROOT_ID,
+    Read::Failed
+)]
+#[case::from_the_root_id_when_its_own_certificate_is_corrupt(
+    RootCert::Valid,
+    CORRUPT_CERT,
+    ROOT_ID,
+    Read::Value("manual".into())
+)]
+#[case::fails_when_the_root_certificate_is_corrupt(RootCert::Corrupt, "", NO_ROOT_ID, Read::Failed)]
+#[case::from_the_root_id_when_the_root_certificate_is_corrupt(
+    RootCert::Corrupt,
     "",
-    "[device]\ncert_path = \"CONFIG_DIR/c8y-cert.pem\"",
-    Some("c8y-cert")
+    ROOT_ID,
+    Read::Value("manual".into())
 )]
-#[case::from_root_device_id_with_a_corrupt_certificate(
-    None,
-    "[device]\nid = \"manual\"",
-    "[device]\ncert_path = \"CONFIG_DIR/corrupt.pem\"",
-    Some("manual")
+#[ignore = "fixed in the next commits"]
+#[case::fails_without_a_certificate(RootCert::Missing, "", NO_ROOT_ID, Read::Failed)]
+#[case::from_the_root_id_without_a_certificate(
+    RootCert::Missing,
+    "",
+    ROOT_ID,
+    Read::Value("manual".into())
 )]
 #[tokio::test]
 async fn c8y_device_id_falls_back_like_tedge_config(
-    #[case] root_cert_cn: Option<&str>,
-    #[case] tedge_toml: &str,
+    #[case] root_cert: RootCert,
     #[case] mapper_toml: &str,
-    #[case] expected: Option<&str>,
+    #[case] tedge_toml: &str,
+    #[case] expected: Read,
 ) {
     let dir = TempTedgeDir::new();
     dir.file("tedge.toml").with_raw_content(tedge_toml);
@@ -234,18 +269,18 @@ async fn c8y_device_id_falls_back_like_tedge_config(
         .dir("c8y")
         .file("mapper.toml")
         .with_raw_content(&mapper_toml.replace("CONFIG_DIR", dir.path().as_str()));
-    if let Some(cn) = root_cert_cn {
-        write_certificate(&dir, "device-certs/tedge-certificate.pem", cn);
+    let root_cert_path = "device-certs/tedge-certificate.pem";
+    match root_cert {
+        RootCert::Valid => write_certificate(&dir, root_cert_path, "root-cn"),
+        RootCert::Corrupt => write_corrupt_certificate(&dir, root_cert_path),
+        RootCert::Missing => {}
     }
-    write_certificate(&dir, "c8y-cert.pem", "c8y-cert");
-    dir.file("corrupt.pem")
-        .with_raw_content("not a certificate");
+    write_certificate(&dir, "own-cert.pem", "own-cn");
+    write_corrupt_certificate(&dir, "corrupt.pem");
 
-    let fed = federated_config(&dir).await;
-    let ours = fed.read("mappers.c8y.device.id").unwrap();
-    let keys = ["c8y.device.id".to_owned()];
-    assert_eq!(ours.as_deref(), expected);
-    assert_eq!(ours, read_legacy(&dir, &keys).await["c8y.device.id"]);
+    let (ours, legacy) = read_both(&dir, "mappers.c8y.device.id", "c8y.device.id").await;
+    assert_eq!(ours, expected);
+    assert_eq!(ours, legacy);
 }
 
 #[tokio::test]
@@ -549,6 +584,51 @@ async fn federated_config(dir: &TempTedgeDir) -> FederatedConfig {
     crate::schema::load_federated_config_with_env(&root, &EnvOverrides::from_pairs([]))
         .await
         .unwrap()
+}
+
+/// How reading a key turned out, keeping a failure apart from an unset key so
+/// one can't pass for the other
+#[derive(Debug, PartialEq, Eq)]
+enum Read {
+    Value(String),
+    Unset,
+    Failed,
+}
+
+/// Reads `ours` through the facet engine and `legacy` through tedge_config
+async fn read_both(dir: &TempTedgeDir, ours: &str, legacy: &str) -> (Read, Read) {
+    use tedge_config::tedge_toml::ReadError;
+
+    let ours = match federated_config(dir).await.read(ours) {
+        Ok(Some(value)) => Read::Value(value),
+        Ok(None) => Read::Unset,
+        Err(_) => Read::Failed,
+    };
+    let config = TEdgeConfig::load(dir.path()).await.unwrap();
+    let legacy = match config.read_string(&ReadableKey::from_str(legacy).unwrap()) {
+        Ok(value) => Read::Value(value),
+        Err(ReadError::ConfigNotSet(_)) => Read::Unset,
+        Err(_) => Read::Failed,
+    };
+    (ours, legacy)
+}
+
+enum RootCert {
+    Valid,
+    Corrupt,
+    Missing,
+}
+
+const ROOT_ID: &str = "[device]\nid = \"manual\"";
+const NO_ROOT_ID: &str = "";
+const OWN_CERT: &str = "[device]\ncert_path = \"CONFIG_DIR/own-cert.pem\"";
+const MISSING_CERT: &str = "[device]\ncert_path = \"CONFIG_DIR/missing.pem\"";
+const CORRUPT_CERT: &str = "[device]\ncert_path = \"CONFIG_DIR/corrupt.pem\"";
+
+fn write_corrupt_certificate(dir: &TempTedgeDir, path: &str) {
+    let path = dir.path().join(path);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, "not a certificate").unwrap();
 }
 
 fn write_certificate(dir: &TempTedgeDir, path: &str, common_name: &str) {
