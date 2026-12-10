@@ -20,6 +20,8 @@ use tedge_actors::RuntimeError;
 use tedge_actors::Sender;
 use tedge_actors::SimpleMessageBox;
 use tedge_actors::SimpleMessageBoxBuilder;
+use tedge_api::http_url::FileTransferUrls;
+use tedge_api::http_url::Protocol as FileTransferProtocol;
 use tedge_api::path::DataDir;
 use tedge_api::DownloadError;
 use tedge_downloader_ext::DownloadResponse;
@@ -92,6 +94,42 @@ async fn handle_request_child_device_without_new_download() -> Result<(), DynErr
 
     // Assert that the operation file is created in persistence store
     assert!(ttd.path().join("firmware").read_dir()?.next().is_some());
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_firmware_url_given_to_the_child_device_uses_https_when_the_file_transfer_service_does(
+) -> Result<(), DynError> {
+    let mut ttd = TempTedgeDir::new();
+
+    let (_handle, mut mqtt_message_box, mut _downloader_message_box) =
+        spawn_firmware_manager_with_file_transfer_protocol(
+            &mut ttd,
+            DEFAULT_REQUEST_TIMEOUT_SEC,
+            true,
+            FileTransferProtocol::Https,
+        )
+        .await?;
+
+    publish_smartrest_firmware_operation(&mut mqtt_message_box).await?;
+
+    // Ignore SmartREST 500.
+    mqtt_message_box.skip(1).await;
+
+    let received_json = mqtt_message_box
+        .recv()
+        .await
+        .map(|msg| {
+            serde_json::from_str::<serde_json::Value>(msg.payload.as_str().expect("UTF8"))
+                .expect("JSON")
+        })
+        .unwrap();
+
+    let expected_json = json!({
+        "url": format!("https://{TEDGE_HOST}:{TEDGE_HTTP_PORT}/te/v1/files/{CHILD_DEVICE_ID}/firmware_update/{DOWNLOADED_FILE_NAME}")
+    });
+    assert_json_include!(actual: received_json, expected: expected_json);
 
     Ok(())
 }
@@ -618,13 +656,38 @@ async fn spawn_firmware_manager(
     ),
     DynError,
 > {
+    spawn_firmware_manager_with_file_transfer_protocol(
+        tmp_dir,
+        timeout_sec,
+        create_firmware_file,
+        FileTransferProtocol::Http,
+    )
+    .await
+}
+
+async fn spawn_firmware_manager_with_file_transfer_protocol(
+    tmp_dir: &mut TempTedgeDir,
+    timeout_sec: Duration,
+    create_firmware_file: bool,
+    file_transfer_protocol: FileTransferProtocol,
+) -> Result<
+    (
+        JoinHandle<Result<(), RuntimeError>>,
+        TimedMessageBox<SimpleMessageBox<MqttMessage, MqttMessage>>,
+        TimedMessageBox<FakeServerBox<IdDownloadRequest, IdDownloadResult>>,
+    ),
+    DynError,
+> {
     // Simulate a firmware file was already downloaded before receiving c8y_Firmware operation.
     if create_firmware_file {
         tmp_dir.dir("cache").file(DOWNLOADED_FILE_NAME);
     }
 
     let device_id = "parent-device";
-    let tedge_host = TEDGE_HOST.into();
+    let file_transfer_urls = FileTransferUrls::new(
+        format!("{TEDGE_HOST}:{TEDGE_HTTP_PORT}").into(),
+        file_transfer_protocol,
+    );
 
     let c8y_end_point = C8yEndPoint::new(
         C8Y_HOST,
@@ -633,8 +696,7 @@ async fn spawn_firmware_manager(
     );
     let config = FirmwareManagerConfig::new(
         device_id.to_string(),
-        tedge_host,
-        TEDGE_HTTP_PORT,
+        file_transfer_urls,
         tmp_dir.path_buf(),
         DataDir::from(TedgePaths::from_root_with_defaults(
             tmp_dir.path_buf(),
