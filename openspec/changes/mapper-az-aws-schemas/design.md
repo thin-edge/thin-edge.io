@@ -1,166 +1,217 @@
 ## Context
 
-This change gives `mappers.az.*` and `mappers.aws.*` the key sets of `az.*` and `aws.*`,
-moves the cloud `device` table into one shared group,
-and makes `mappers.<cloud>.device.id` fail where `<cloud>.device.id` fails (see [proposal](proposal.md)).
+See [proposal](proposal.md).
+This design operates under the following constraints:
 
-Constraints:
-
-- `tedge_config` is not modified. Where the two engines disagree, the engine side changes, or the difference is pinned by a test that names it.
-- `tedge_mapper_config` uses `tedge_config` only in `[dev-dependencies]`.
-- The model types are copies of `tedge_config::models` types, not `#[derive(Facet)]` on them, so the binary does not carry two sets of reflection metadata during the migration (plan step 14 removes the copies).
-- Everything stays behind the `tedge` crate's `mapper-config` feature.
-- The prototype (`prototypes/facet-config/crates/mapper-config/src/lib.rs`, `CloudSchema::{source, load, reserialize}`) leaves az and aws on the generic schema with a TODO.
-  The schemas follow the production c8y schema from #4441; the shared device group follows the prototype's `shared::MapperDeviceConfig`.
+- **`tedge_config` remains untouched.**
+  Wherever the two engines disagree,
+  we either adjust the `facet` side or add a test that explicitly documents the difference.
+- **`tedge_mapper_config` only depends on `tedge_config` in `[dev-dependencies]`.**
+- **Model types are copied from `tedge_config::models`** rather than deriving `Facet` on them directly.
+  This avoids shipping two sets of reflection metadata in the binary during the migration;
+  plan step 14 will delete these copies.
+- **All changes remain gated** behind the `tedge` crate's `mapper-config` feature.
+- The new schemas follow production's `c8y` schema (#4441),
+  and the shared device group follows the prototype's `shared::MapperDeviceConfig`.
 
 ## Goals / Non-Goals
 
 **Goals:**
 
-- `tedge config get/set/unset/add/remove/list` give the same keys, defaults, docs and examples for `mappers.az.*` as for `az.*`, and for `mappers.aws.*` as for `aws.*`, plus `cloud_type`.
-- `mappers.<cloud>.device.id` gives the same value or failure as `<cloud>.device.id`, except where an explicit id is set.
+- Ensure `mappers.az.*` and `mappers.aws.*` expose the same keys, defaults, documentation, and examples as `az.*` and `aws.*`,
+  plus `cloud_type`.
+- Ensure `mappers.<cloud>.device.id` returns the same value or error as `<cloud>.device.id`,
+  except when an explicit ID is configured.
 
-**Non-Goals, later in this migration:**
+**Non-Goals (deferred to later in this migration):**
 
-- The mapper runtime, `MapperConfig<T>` and `custom/resolve.rs`.
-  They keep reading through the old code until plan steps 7 and 8.
-- A default for the generic schema's `device.id`, which the custom mapper runtime derives from the certificate.
-  It belongs with plan step 7, which moves that runtime onto the engine.
-- The legacy group alias `azure.*` → `az.*`.
-  It belongs to legacy key routing (plan step 9); a directory `mappers/azure/` stays a generic mapper.
-- A binary-size measurement.
-  While both engines are compiled in, the size difference is the whole cost of the new engine, with none of the saving from deleting the old one.
-  The first comparison of like with like is after plan step 9, when the cloud tables leave `define_tedge_config!`.
-- Reading the generic `device.root_cert_path` as an alias of the cloud schemas' `root_cert_path`.
-  Without it, changing a generic mapper's `cloud_type` to a cloud drops the root certificate path, and the `--force` guard names it.
-  It comes in its own change, so that a `cloud_type` conversion keeps the path.
+| Item | Planned Timing | Reason for Deferral |
+|---|---|---|
+| Mapper runtime, `MapperConfig<T>`, `custom/resolve.rs` | Plan steps 7, 8 | The runtime continues reading through `tedge_config` until then. |
+| Default for the generic schema's `device.id` (the custom mapper runtime uses the certificate's CN) | Plan step 7 | Moves alongside the custom mapper runtime. |
+| `azure.*` → `az.*` alias | Plan step 9 | Part of legacy key routing; `mappers/azure/` remains a generic mapper for now. |
+| Binary-size measurement | After plan step 9 | Until then, both engines are compiled in, so measurements would only show the overhead and none of the savings. |
+| Generic `device.root_cert_path` as an alias of cloud `root_cert_path` | Separate change | Allows `cloud_type` conversions to preserve the path; currently, `--force` reports it as dropped. |
 
-**Non-Goals, outside this migration:**
+**Non-Goals (outside this migration):**
 
-- Keys in the cloud schemas beyond those `tedge_config` has, such as the generic `bridge.clean_session`, `bridge.tls.enable`, and `auth_method` and `credentials_path` for az and aws.
-  The built-in bridges hard-code these settings (clean session `true` for c8y and `false` for az and aws, TLS always on, certificate authentication for az and aws), so the keys would be accepted and then ignored.
-  A key is added together with the runtime feature that reads it, to the schemas of the clouds that support it.
-  Until then, the `--force` guard on a `cloud_type` change names these keys when a conversion drops them.
-- Defining keys once and including them at the top level of several schemas.
-  An `extern` group can only be mounted under its own group name, so this needs a new macro feature: adding a schema's keys at the top level, and merging two groups that share a name, such as `bridge`.
-  It is worth building when several clouds share a set of top-level keys.
+- **Adding cloud keys that don't exist in `tedge_config`.**
+  The built-in bridges hard-code the settings that generic keys would otherwise control:
 
-**Non-Goals, not planned:**
+  ```text
+  key                    c8y            az / aws
+  bridge.clean_session   true           false
+  bridge.tls.enable      always on      always on
+  auth_method            read           certificate only
+  credentials_path       read           unused
+  ```
 
-- Cargo features for the cloud schemas.
-  `tedge_config` has no features: its `c8y`, `az` and `aws` tables exist in every build, and the `tedge` crate's `c8y`, `azure` and `aws` features only gate the bridge and connect code.
-  The facet schemas follow it, so a cloud's configuration can be read and written whether or not that cloud's mapper is compiled in, and plan step 9 can route `az.*` to `mappers.az.*` in every build.
-- A port in a cloud schema's `url`.
-  `tedge_config` takes a bare domain for `c8y.url`, `az.url` and `aws.url`, and c8y keeps its ports in `c8y.http` and `c8y.mqtt`.
-  The cloud schemas do the same, so a generic mapper's `url = "host:port"` is reported by the `--force` guard when it is converted to a cloud.
+  Accepting these keys now would silently ignore them.
+  Each key should be added alongside the runtime feature that actually reads it,
+  and only on clouds that support it.
+  Until then, `--force` will flag them when a `cloud_type` conversion drops them.
+- **Sharing top-level keys across multiple schemas.**
+  The `extern` mechanism only mounts keys under its own group name:
+
+  ```rust
+  device: extern CloudDevice,   // supported: keys appear as device.*
+  extern GenericMapperKeys,     // not supported: requires splicing at the top level
+                                // and merging overlapping groups like `bridge`
+  ```
+
+  We can build top-level splicing later
+  if several clouds end up sharing a common set of top-level keys.
+
+**Non-Goals (not planned):**
+
+- **Cargo features for individual cloud schemas.**
+  `tedge_config` has no such features—its `c8y`, `az`, and `aws` tables exist in every build,
+  while `tedge` crate features only gate bridge and connect code.
+  The `facet` schemas match this behavior
+  so plan step 9 can route `az.*` to `mappers.az.*` in all builds.
+- **Allowing a port in a cloud `url`.**
+  `tedge_config` expects a bare domain for `c8y.url`, `az.url`, and `aws.url`
+  (with `c8y` ports configured separately in `c8y.http` and `c8y.mqtt`).
+  When converting a generic mapper with `url = "host:port"` to a cloud mapper,
+  `--force` will report it.
 
 ## Decisions
 
-### The cloud schemas share one `device` group
+### Cloud schemas share a single `device` group
 
-A new `CloudDevice` schema in `device.rs` holds `id, key_path, cert_path, csr_path, key_uri, key_pin`,
-and `C8yMapperConfig`, `AzMapperConfig` and `AwsMapperConfig` mount it with `device: extern CloudDevice`, as the prototype's `shared::MapperDeviceConfig` does.
-The c8y schema moves onto it first, unchanged, in its own commit, so the c8y parity tests show that the move changes nothing.
-`id`'s `from_key_via` names `cert_path` relative to the group, and the mount remaps it to the mapper's `device.cert_path`; `from_root` keys are not remapped.
-The engine's `extern` tests cover `from_key_via`, `from_key` and `from_root` inside a group, but not a default with several sources, so a test for that comes with the move.
+```rust
+// device.rs
+define_config! { CloudDevice { id, key_path, cert_path, csr_path, key_uri, key_pin } }
 
-The three legacy tables differ only in one example: aws's `device.key_uri` example is `pkcs11:model=PKCS%2315%20emulated`, c8y's and az's are `pkcs11:token=my-pkcs11-token;object=my-key`.
-That affects docs, not behaviour, so the group uses the c8y example and the docs parity test lists `aws.device.key_uri`'s example as an accepted difference.
-
-The generic `MapperConfig` keeps its own `device` table.
-Its keys differ (it has `device.root_cert_path` and no `csr_path`, `key_uri` or `key_pin`),
-its paths are relative to the mapper directory,
-and its key set is pinned to the custom mapper runtime's `custom_mapper_schema_keys()`.
-
-### `device.id` fails where `tedge_config` fails
-
-`tedge_config` reads `<cloud>.device.id` as:
-the common name of the cloud's certificate,
-else an explicit `<cloud>.device.id`,
-else the root `device.id` set in `tedge.toml` or the environment (never the root certificate's common name),
-else an error saying why the certificate could not be read.
-
-The shared group reads `device.id` as:
-
-```text
-default(
-    from_key_via(key = "cert_path", function = "certificate_common_name"),
-    from_root_explicit = "device.id",
-)
+// c8y.rs, az.rs, aws.rs
+device: extern CloudDevice,
 ```
 
-so the value is
-an explicit `device.id`,
-else the certificate's common name,
-else the explicit root `device.id`,
-else the certificate error.
-Two changes make it so:
+- **`c8y` migrates first in its own commit**, with no behavioral changes;
+  existing `c8y` parity tests will verify that nothing regresses.
+- **Relative key resolution:** `from_key_via(key = "cert_path")` resolves relative to the group,
+  so mounting it maps to `device.cert_path`.
+  `from_root` keys are not remapped.
+- **Test coverage:** Existing `extern` tests cover `from_key_via`, `from_key`, and `from_root` inside a group,
+  but not defaults with multiple sources.
+  We will add a test for that as part of this move.
+- **Docs discrepancy:** The legacy tables differ in a single documentation example—AWS's `device.key_uri` uses `pkcs11:model=PKCS%2315%20emulated`.
+  The shared group will use `c8y`'s example,
+  and the docs parity test will mark AWS's example as an accepted difference.
 
-- `certificate_common_name` returns an error for a missing certificate, as it already does for a corrupt one, with `tedge_config`'s hint: "The device id is read from the device certificate. To set 'device.id' to some <id>, you can use `tedge cert create --device-id <id>`."
-  A default with several sources already remembers the first derivation error and returns it when no later source gives a value.
-  The root table's `device.id` then also fails without a certificate, as `tedge_config`'s does.
-  `tedge config list` leaves out a key it cannot read, in both engines, so a device without a certificate still lists cleanly.
-- A new engine default source, `from_root_explicit`, reads the root value only if it is set in the file or the environment.
-  `from_root` resolves the root's own defaults, so it would take the root certificate's common name and hide the cloud's certificate error.
-  A flag on `from_root` was rejected, because the macro's `default(...)` arguments are each one source with one value, and this keeps them that way.
+The generic `MapperConfig` keeps its own `device` table.
+It has a different key set (`device.root_cert_path`, and no `csr_path`, `key_uri`, or `key_pin`),
+resolves paths relative to the mapper directory,
+and is pinned to `custom_mapper_schema_keys()`.
 
-The remaining difference is unchanged from #4441: an explicit `<cloud>.device.id` wins over a readable certificate, where `tedge_config` prefers the certificate.
-The custom mapper runtime (#4398) already gives an explicit id priority, so mappers whose certificates share a common name can still use different ids.
+### `device.id` fails in the same cases as `tedge_config`
 
-The error says the failure is in `device.id`, derived from the mapper's `device.cert_path`.
-`tedge_config` names `device.id` without the cloud prefix; the facet error names the path that failed, which says more.
+```text
+tedge_config  <cloud>.device.id          shared group  device.id
+1. CN of own certificate                 1. explicit device.id          ← differs, kept (#4441)
+2. explicit <cloud>.device.id            2. CN of own certificate
+3. root device.id set in file/env        3. root device.id set in file/env
+4. error: why the cert can't be read     4. error: why the cert can't be read
+```
+
+```rust
+#[tedge_config(default(
+    from_key_via(key = "cert_path", function = "certificate_common_name"),
+    from_root_explicit = "device.id",          // was: from_root
+))]
+id: String,
+```
+
+Matching `tedge_config`'s failure behavior requires two changes:
+
+- **`certificate_common_name` now fails on a missing certificate**,
+  just as it already does on a corrupt one,
+  including `tedge_config`'s hint (`tedge cert create --device-id <id>`).
+  Multi-source defaults already preserve the first derivation error
+  and return it if no later source produces a value.
+  As a result, the root `device.id` will also fail when no certificate is present,
+  matching `tedge_config`.
+  In both engines, `tedge config list` omits keys it cannot read.
+- **A new `from_root_explicit` engine source** reads a root value only when it is explicitly set in the config file or environment.
+  The existing `from_root` source evaluates root defaults,
+  which would fall back to the root certificate's CN and mask the cloud certificate error.
+  We chose a dedicated source over adding a flag to `from_root`
+  so that every `default(...)` argument remains a single source with a single value.
+
+We are intentionally keeping the explicit-ID-first precedence:
+the custom mapper runtime (#4398) behaves the same way,
+allowing mappers that share a certificate CN to use distinct device IDs.
+Note that the error message will include the specific certificate path that failed,
+whereas `tedge_config` only names `device.id`.
 
 ### `TimeFormat` uses a string proxy
 
-`mapper.timestamp_format` is the only key with a new type.
-`TimeFormat { Rfc3339, Unix }` follows `SoftwareManagementApiFlag`: `#[facet(proxy = String)]` with `FromStr` and `Display`.
-A proxy is needed because `tedge_config` writes `rfc-3339` to files but also reads the serde alias `rfc3339`,
-and facet has no per-variant alias.
-`FromStr` accepts `rfc-3339`, `rfc3339` and `unix`;
-the proxy writes the serde form (`rfc-3339`) to the file;
-`Display` matches `tedge_utils::timestamp::TimeFormat`'s `Display`, which is what `tedge config get az.mapper.timestamp_format` prints.
-A parity test pins all three against `tedge_utils::timestamp::TimeFormat`.
+```rust
+#[derive(Facet)]
+#[facet(proxy = String)]          // matches SoftwareManagementApiFlag
+pub enum TimeFormat { Rfc3339, Unix }
 
-### Legacy defaults become value defaults
+// FromStr:   "rfc-3339" | "rfc3339" | "unix"       (serde name and alias)
+// file form: "rfc-3339"                            (as tedge_config writes)
+// Display:   as tedge_utils::timestamp::TimeFormat (as `tedge config get` prints)
+```
 
-`default(variable = "TimeFormat::Unix")` becomes `default(value = "unix")`;
-`default(function = "az_mqtt_payload_limit")` becomes `default(value = "262144")` (aws: `131072`);
-`default(function = "az_topic_prefix")` becomes `default(value = "az")` (aws: `aws`);
-`default(function = "default_root_cert_path")` becomes `default(value = "/etc/ssl/certs")`;
-`default(from_str = "60s")` becomes `default(value = "60s")`.
-The `note = "…"` on `root_cert_path` becomes part of its `///` doc comment, as in the c8y schema, so `tedge config list --doc` matches.
+Because `facet` does not support per-variant aliases
+and `tedge_config` accepts `rfc3339` in config files,
+we use a `String` proxy.
+A parity test will verify all three behaviors (`FromStr`, serialization, and `Display`)
+against `tedge_utils::timestamp::TimeFormat`.
 
-### Tests that used az and aws as generic mappers move
+### Legacy defaults become static value defaults
 
-Four existing tests in `tedge_mapper_config/src/tests.rs` relied on `mappers/az/` and `mappers/aws/` having the generic schema:
-`group_key_reaches_base_mapper_when_a_profile_is_named_after_the_group` (sets `bridge.clean_session`),
-the `az` and `aws` cases of `builtin_mapper_keys_are_overridden_by_the_env_variables_of_the_legacy_cloud_key` (expect `example.com:8883`, which `ConnectUrl` rejects),
-and `setting_cloud_type_leaves_other_keys_unchanged` (sets `cloud_type = "az"` and expects the generic key set).
-Each keeps its intent with keys the new schemas have:
-the profile test sets `mappers.az.bridge.topic_prefix`,
-the env cases expect `example.com`,
-and the `cloud_type` test is replaced by a case in the existing cloud_type conversion tests (generic → az drops `bridge.tls.enable` and requires `--force`).
+```diff
+-default(variable = "TimeFormat::Unix")           +default(value = "unix")
+-default(function = "az_mqtt_payload_limit")      +default(value = "262144")   # aws: 131072
+-default(function = "az_topic_prefix")            +default(value = "az")       # aws: aws
+-default(function = "default_root_cert_path")     +default(value = "/etc/ssl/certs")
+-default(from_str = "60s")                        +default(value = "60s")
+-note = "…"                                       +/// … appended to the doc comment
+```
 
-## Parity checks against `tedge_config`
+### Updating tests that treated `az` and `aws` as generic mappers
 
-All in `legacy_parity_tests.rs`, parametrised over `c8y`, `az` and `aws` with `rstest` where the c8y test already exists:
+| Test | Previously Relied On | Updated Behavior |
+|---|---|---|
+| `group_key_reaches_base_mapper_when_a_profile_is_named_after_the_group` | `mappers.az.bridge.clean_session` | Uses `mappers.az.bridge.keepalive_interval` instead. |
+| `builtin_mapper_keys_are_overridden_by_…` (`az`, `aws` cases) | `url` = `example.com:8883` | Uses `example.com` (`ConnectUrl` rejects ports). |
+| `setting_cloud_type_leaves_other_keys_unchanged` | `cloud_type = "az"` retaining the generic schema | Removed; replaced by a conversion test (generic → `az` drops `bridge.tls.enable` and requires `--force`). |
 
-- key set equals `READABLE_KEYS` under the cloud prefix, plus `cloud_type`;
-- docs and examples equal, key by key, with `note` included (`device.id` may extend the legacy doc, as for c8y; `aws.device.key_uri`'s example differs);
-- defaults equal on an empty `mapper.toml`, with and without a root certificate;
-- values set in `mapper.toml` read the same through both engines, for every group;
-- `device.id` gives the same value **or the same failure** in every certificate setup:
-  root certificate, own certificate, own certificate missing, own certificate corrupt, root certificate corrupt, no certificate, each with and without an explicit root `device.id`.
-  The comparison keeps errors as errors instead of mapping them to `None`, which is how the current tests miss the missing and corrupt cases;
-- an explicit `device.id` beats a readable certificate, unlike `tedge_config` (the one pinned difference);
-- `TimeFormat` accepts, rejects and renders the same strings as `tedge_utils::timestamp::TimeFormat`;
-- `TEDGE_AZ_*` / `TEDGE_AWS_*` (and `_PROFILES_<p>_`) variables give the same values through both engines.
+## Parity Checks Against `tedge_config`
 
-The cross-engine write tests in `crates/core/tedge/tests/main.rs` gain `az` and `aws` cases: a value written through one engine reads the same through the other, both write the same TOML, no empty groups, unrelated keys survive.
+In `legacy_parity_tests.rs`, we will add `rstest` cases covering `c8y`, `az`, and `aws`:
+
+| Check | What Is Compared |
+|---|---|
+| Key set | `READABLE_KEYS` under the cloud prefix, plus `cloud_type`. |
+| Docs & examples | Key by key, including `note`. `device.id` may extend the doc, and `aws.device.key_uri` has an accepted example difference. |
+| Defaults | Empty `mapper.toml`, tested both with and without a root certificate. |
+| Values | One test case per group, configured in `mapper.toml`. |
+| `device.id` | Value **or error** across six scenarios (root cert, own cert, missing own cert, corrupt own cert, corrupt root cert, no cert), each tested with and without a root `device.id`. Errors are preserved rather than mapped to `None` (the current helper maps them to `None`, which previously hid this gap). |
+| `device.id` difference | Verifies that an explicit ID takes precedence over a readable certificate (`…_unlike_tedge_config`). |
+| `TimeFormat` | Accepted, rejected, and formatted string representations. |
+| Env vars | `TEDGE_AZ_*`, `TEDGE_AWS_*`, and `…_PROFILES_<p>_*`. |
+
+We will also add `az` and `aws` cases to the cross-engine tests in `crates/core/tedge/tests/main.rs`.
+For each cloud, these verify that a write through one engine reads back identically through the other,
+the generated TOML matches,
+no empty groups are left behind,
+and unrelated keys are preserved.
 
 ## Risks / Trade-offs
 
-- [`mappers.c8y.device.id` now fails in setups where #4441 returned the root certificate's common name] → Only builds with `mapper-config` are affected, and the new result is the one `c8y.device.id` already gives.
-- [A missing certificate is now an error for every `device.id` read, not unset] → `tedge config list` already leaves out keys it cannot read, and the runtime still reads `device.id` through `tedge_config` until plan step 7.
-- [A custom mapper with `cloud_type = "az"` or `"aws"` is now read with the cloud schema, so its generic keys (`bridge.tls.enable`, `credentials_path` …) become unknown and writes are refused] → Same rule #4441 introduced for `cloud_type = "c8y"`; the refusal names the keys and the file is never changed.
-- [Duplicated model type `TimeFormat` drifts from `tedge_utils`] → Pinned by the parity test until plan step 14 deletes the copy.
+- **`mappers.c8y.device.id` now fails where #4441 fell back to the root certificate's CN.**
+  This only affects `mapper-config` builds,
+  and the new behavior matches `c8y.device.id`.
+- **A missing certificate causes every `device.id` read to fail rather than reporting it as unset.**
+  `tedge config list` already skips unreadable keys,
+  and the runtime continues reading through `tedge_config` until plan step 7.
+- **Custom mappers setting `cloud_type = "az"` or `"aws"` lose their generic keys.**
+  This follows the same rule established for `"c8y"` in #4441:
+  writes are refused, the error lists the dropped keys, and the file remains unchanged.
+- **The copied `TimeFormat` enum could drift from `tedge_utils`.**
+  The parity test pins both implementations together until the copy is removed in plan step 14.
