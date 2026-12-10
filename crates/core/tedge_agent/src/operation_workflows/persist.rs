@@ -382,7 +382,11 @@ impl WorkflowRepository {
         self.state_dir.join(filename).with_extension("toml")
     }
 
-    async fn load_latest_version(&mut self, entity_type: EntityType, operation: &OperationName) {
+    pub(crate) async fn load_latest_version(
+        &mut self,
+        entity_type: EntityType,
+        operation: &OperationName,
+    ) {
         if let Some((path, version, workflow)) =
             self.get_latest_version(entity_type, operation).await
         {
@@ -598,8 +602,8 @@ impl WorkflowRepository {
         self.workflows.adapt_builtin_response(command_state)
     }
 
-    pub fn uses_entity_data(&self, command_state: &GenericCommandState) -> bool {
-        self.workflows.uses_entity_data(command_state)
+    pub fn uses_entity_data(&self, entity_type: EntityType, operation: &OperationType) -> bool {
+        self.workflows.uses_entity_data(entity_type, operation)
     }
 }
 
