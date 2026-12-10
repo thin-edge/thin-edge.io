@@ -12,6 +12,7 @@ use tedge_config_engine::EnvOverrides;
 use tedge_config_engine::KeyEntry;
 use tedge_utils::paths::ManagedFile;
 
+use crate::az::AzMapperConfig;
 use crate::c8y::C8yMapperConfig;
 use crate::schema::MapperConfig;
 use crate::CloudType;
@@ -62,8 +63,9 @@ impl CloudSchema {
     ) -> Box<dyn ConfigOps> {
         match self {
             Self::C8y => load::<C8yMapperConfig>(config_dir, file, env_prefixes, env).await,
-            // az and aws read with the generic schema until their own land
-            Self::Generic | Self::Az | Self::Aws => {
+            Self::Az => load::<AzMapperConfig>(config_dir, file, env_prefixes, env).await,
+            // aws reads with the generic schema until its own lands
+            Self::Generic | Self::Aws => {
                 load::<MapperConfig>(config_dir, file, env_prefixes, env).await
             }
         }
@@ -73,7 +75,8 @@ impl CloudSchema {
     pub fn empty(self, config_dir: &Utf8Path, file: ManagedFile) -> Box<dyn ConfigOps> {
         match self {
             Self::C8y => empty::<C8yMapperConfig>(config_dir, file),
-            Self::Generic | Self::Az | Self::Aws => empty::<MapperConfig>(config_dir, file),
+            Self::Az => empty::<AzMapperConfig>(config_dir, file),
+            Self::Generic | Self::Aws => empty::<MapperConfig>(config_dir, file),
         }
     }
 
@@ -81,7 +84,8 @@ impl CloudSchema {
     pub fn entries(self, config_dir: &Utf8Path) -> Vec<KeyEntry> {
         match self {
             Self::C8y => entries::<C8yMapperConfig>(config_dir),
-            Self::Generic | Self::Az | Self::Aws => entries::<MapperConfig>(config_dir),
+            Self::Az => entries::<AzMapperConfig>(config_dir),
+            Self::Generic | Self::Aws => entries::<MapperConfig>(config_dir),
         }
     }
 
@@ -90,7 +94,8 @@ impl CloudSchema {
     pub(crate) fn accepts(self, config_dir: &Utf8Path, key: &str, table: &toml::Table) -> bool {
         match self {
             Self::C8y => accepts::<C8yMapperConfig>(config_dir, key, table),
-            Self::Generic | Self::Az | Self::Aws => accepts::<MapperConfig>(config_dir, key, table),
+            Self::Az => accepts::<AzMapperConfig>(config_dir, key, table),
+            Self::Generic | Self::Aws => accepts::<MapperConfig>(config_dir, key, table),
         }
     }
 }
