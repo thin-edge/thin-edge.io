@@ -810,6 +810,26 @@ mod mapper_config_tests {
     }
 
     #[test]
+    fn tedge_config_list_leaves_out_a_device_id_without_a_certificate(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let temp_dir = tempfile::tempdir()?;
+        setup_mapper(&temp_dir, "c8y", "");
+
+        let output = config(&temp_dir, &["list"])?.assert().success();
+
+        let stdout = String::from_utf8(output.get_output().stdout.clone())?;
+        for key in ["device.id", "mappers.c8y.device.id"] {
+            assert!(
+                !stdout
+                    .lines()
+                    .any(|line| line.starts_with(&format!("{key}="))),
+                "{key} should be left out: {stdout}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn cloud_type_change_that_deletes_keys_needs_force() -> Result<(), Box<dyn std::error::Error>> {
         let temp_dir = tempfile::tempdir()?;
         let config_dir = temp_dir.path().to_str().unwrap();
