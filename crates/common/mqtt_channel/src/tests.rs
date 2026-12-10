@@ -787,3 +787,54 @@ async fn messages_not_consumed_are_received_again_by_the_next_connection(#[case]
         next_message(&mut con.received).await
     );
 }
+
+#[tokio::test]
+async fn a_full_queue_still_lets_the_connection_publish_and_close() {
+    let broker = mqtt_tests::test_mqtt_broker();
+    let input_topic = uniquify!("an/input/topic");
+    let output_topic = uniquify!("an/output/topic");
+    let session_name = uniquify!("test_client");
+    let queue_capacity = 10;
+    let mqtt_config = Config::default()
+        .with_port(broker.port)
+        .with_session_name(session_name)
+        .with_queue_capacity(queue_capacity)
+        .with_subscriptions(TopicFilter::with_qos(input_topic, QoS::AtLeastOnce).unwrap());
+    let mut con = Connection::new(&mqtt_config).await.unwrap();
+    let peer_config = Config::default()
+        .with_port(broker.port)
+        .with_subscriptions(TopicFilter::with_qos(output_topic, QoS::AtLeastOnce).unwrap());
+    let mut peer = Connection::new(&peer_config).await.unwrap();
+
+    // Many messages are received but not consumed, filling the input queue
+    for i in 0..(queue_capacity * 2) {
+        broker
+            .publish(input_topic, &format!("msg {i}"))
+            .await
+            .unwrap();
+    }
+
+    // The connection can publish messages, despite not consuming messages
+    con.published
+        .send(message(output_topic, "hello peer"))
+        .await
+        .unwrap();
+    assert_eq!(
+        MaybeMessage::Next(message(output_topic, "hello peer")),
+        next_message(&mut peer.received).await
+    );
+
+    // The connection can disconnect, despite not consuming messages
+    con.close().await;
+
+    // When the connection is re-established
+    // all the messages are re-received ready to be consumed
+    let mut con = Connection::new(&mqtt_config).await.unwrap();
+    for i in 0..(queue_capacity * 2) {
+        let expected_payload = format!("msg {i}");
+        assert_eq!(
+            MaybeMessage::Next(message(input_topic, &expected_payload)),
+            next_message(&mut con.received).await
+        );
+    }
+}
