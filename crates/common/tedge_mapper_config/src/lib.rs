@@ -12,6 +12,7 @@ mod cloud_type;
 mod cloud_type_change;
 mod connect_url;
 mod cryptoki;
+mod device;
 mod host_port;
 mod ip_address;
 mod mqtt_payload_limit;
