@@ -528,7 +528,7 @@ impl OperationAction {
         }
     }
 
-    /// Returns `true` when this action uses a `${.entity.*}` expression
+    /// Returns `true` when this action uses a `${.entity.*}` expression.
     ///
     /// A new action that holds a path expression must check it here, or the entity data it uses is never read.
     fn uses_entity_data(&self) -> bool {
