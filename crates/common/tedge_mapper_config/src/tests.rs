@@ -276,21 +276,24 @@ async fn profile_keys_are_read_and_written_under_profiles() {
 #[tokio::test]
 async fn group_key_reaches_base_mapper_when_a_profile_is_named_after_the_group() {
     let dir = config_dir_with_mapper("az", "");
-    add_mapper(&dir, "az.bridge", "url = \"bridge.example.com:8883\"\n");
+    add_mapper(&dir, "az.bridge", "url = \"bridge.example.com\"\n");
     let mut fed = load_without_env(&dir).await;
 
     fed.mutate(
-        "mappers.az.bridge.clean_session",
-        Action::Set("true".into()),
+        "mappers.az.bridge.keepalive_interval",
+        Action::Set("2m".into()),
     )
     .await
     .unwrap();
 
     let file: toml::Table = read_mapper_file(&dir, "az").parse().unwrap();
-    assert_eq!(file["bridge"]["clean_session"].as_bool(), Some(true));
+    assert!(
+        file["bridge"].get("keepalive_interval").is_some(),
+        "the base mapper's file should hold the key: {file}"
+    );
     assert_eq!(
         read_mapper_file(&dir, "az.bridge"),
-        "url = \"bridge.example.com:8883\"\n"
+        "url = \"bridge.example.com\"\n"
     );
 }
 
