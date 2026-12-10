@@ -923,29 +923,80 @@ async fn writes_to_a_builtin_mapper_are_allowed_when_another_cloud_is_still_in_t
     assert_eq!(read_mapper_file(&dir, "c8y"), "url = \"new.example.com\"\n");
 }
 
+#[rstest]
+#[case::az("az")]
+#[case::aws("aws")]
 #[tokio::test]
-async fn changing_cloud_type_that_would_delete_keys_is_refused_naming_every_one() {
-    let original = "url = \"tb.example.com:8883\"\n\n[bridge]\nclean_session = true\n";
-    let dir = config_dir_with_mapper("tb", original);
+async fn sets_a_cloud_specific_key_of_a_mapper_with_no_config_file_yet(#[case] cloud: &str) {
+    let dir = TempTedgeDir::new();
+
+    crate::mutate_mapper_key(
+        &config_root(&dir),
+        &format!("mappers.{cloud}.mapper.timestamp_format"),
+        Action::Set("unix".into()),
+        false,
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(
+        read_mapper_file(&dir, cloud),
+        "[mapper]\ntimestamp_format = \"unix\"\n"
+    );
+}
+
+#[rstest]
+#[case::generic_to_c8y(
+    "tb",
+    "url = \"tb.example.com:8883\"\n\n[bridge]\nclean_session = true\n",
+    "c8y",
+    &["url", "bridge.clean_session"],
+    &[]
+)]
+#[case::generic_to_az(
+    "tb",
+    "[device]\ncert_path = \"/tmp/cert.pem\"\n\n[bridge.tls]\nenable = \"true\"\n",
+    "az",
+    &["bridge.tls.enable"],
+    &["device.cert_path"]
+)]
+#[case::c8y_to_aws(
+    "c8y",
+    "url = \"example.cumulocity.com\"\nroot_cert_path = \"/tmp/root.pem\"\n\n[device]\nid = \"my-device\"\ncert_path = \"/tmp/cert.pem\"\n\n[smartrest]\ntemplates = [\"a\"]\n",
+    "aws",
+    &["smartrest.templates"],
+    &["url", "root_cert_path", "device.id", "device.cert_path"]
+)]
+#[tokio::test]
+async fn changing_cloud_type_that_would_delete_keys_is_refused_naming_every_one(
+    #[case] mapper: &str,
+    #[case] original: &str,
+    #[case] cloud_type: &str,
+    #[case] dropped: &[&str],
+    #[case] kept: &[&str],
+) {
+    let dir = config_dir_with_mapper(mapper, original);
 
     let err = crate::mutate_mapper_key(
         &config_root(&dir),
-        "mappers.tb.cloud_type",
-        Action::Set("c8y".into()),
+        &format!("mappers.{mapper}.cloud_type"),
+        Action::Set(cloud_type.into()),
         false,
     )
     .await
     .unwrap_err();
 
     let msg = err.to_string();
-    for key in [
-        "mappers.tb.url",
-        "mappers.tb.bridge.clean_session",
-        "--force",
-    ] {
-        assert!(msg.contains(key), "error should name '{key}': {msg}");
+    assert!(msg.contains("--force"), "error should name --force: {msg}");
+    for key in dropped {
+        let key = format!("mappers.{mapper}.{key}");
+        assert!(msg.contains(&key), "error should name '{key}': {msg}");
     }
-    assert_eq!(read_mapper_file(&dir, "tb"), original);
+    for key in kept {
+        let key = format!("mappers.{mapper}.{key}");
+        assert!(!msg.contains(&key), "error should not name '{key}': {msg}");
+    }
+    assert_eq!(read_mapper_file(&dir, mapper), original);
 }
 
 #[tokio::test]
@@ -1001,22 +1052,72 @@ async fn forced_cloud_type_change_rewrites_the_file_under_the_new_schema() {
     );
 }
 
+#[rstest]
+#[case::generic_to_c8y("tb", "credentials_path = \"/tmp/creds.toml\"\n", "c8y")]
+#[case::az_to_aws("az", AZ_MAPPER_FILE, "aws")]
 #[tokio::test]
-async fn changing_cloud_type_that_keeps_every_key_needs_no_force() {
-    let dir = config_dir_with_mapper("tb", "credentials_path = \"/tmp/creds.toml\"\n");
+async fn changing_cloud_type_that_keeps_every_key_needs_no_force(
+    #[case] mapper: &str,
+    #[case] original: &str,
+    #[case] cloud_type: &str,
+) {
+    let dir = config_dir_with_mapper(mapper, original);
 
     crate::mutate_mapper_key(
         &config_root(&dir),
-        "mappers.tb.cloud_type",
-        Action::Set("c8y".into()),
+        &format!("mappers.{mapper}.cloud_type"),
+        Action::Set(cloud_type.into()),
         false,
     )
     .await
     .unwrap();
 
-    let file: toml::Table = read_mapper_file(&dir, "tb").parse().unwrap();
-    assert_eq!(file["cloud_type"].as_str(), Some("c8y"));
-    assert_eq!(file["credentials_path"].as_str(), Some("/tmp/creds.toml"));
+    let mut file: toml::Table = read_mapper_file(&dir, mapper).parse().unwrap();
+    assert_eq!(
+        file.remove("cloud_type")
+            .and_then(|v| v.as_str().map(str::to_owned)),
+        Some(cloud_type.to_owned())
+    );
+    let mut expected: toml::Table = original.parse().unwrap();
+    expected.remove("cloud_type");
+    assert_eq!(file, expected);
+}
+
+#[rstest]
+#[case::az_to_aws("az", "aws")]
+#[case::aws_to_az("aws", "az")]
+#[tokio::test]
+async fn changing_cloud_type_between_az_and_aws_keeps_every_value(
+    #[case] from: &str,
+    #[case] to: &str,
+) {
+    let dir = config_dir_with_mapper("tb", &format!("cloud_type = \"{from}\"\n{AZ_MAPPER_FILE}"));
+    let keys = [
+        "url",
+        "root_cert_path",
+        "device.id",
+        "device.cert_path",
+        "mapper.timestamp",
+        "mapper.timestamp_format",
+        "mapper.mqtt.max_payload_size",
+        "bridge.topic_prefix",
+        "bridge.keepalive_interval",
+        "topics",
+    ]
+    .map(|key| format!("mappers.tb.{key}"));
+    let read_all = |fed: FederatedConfig| keys.clone().map(|key| fed.read(&key).unwrap());
+    let before = read_all(load_without_env(&dir).await);
+
+    crate::mutate_mapper_key(
+        &config_root(&dir),
+        "mappers.tb.cloud_type",
+        Action::Set(to.into()),
+        false,
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(read_all(load_without_env(&dir).await), before);
 }
 
 #[tokio::test]
@@ -1140,6 +1241,27 @@ async fn an_invalid_cloud_type_is_rejected_by_the_ordinary_write() {
         "error should list the cloud types: {err}"
     );
 }
+
+/// An az mapper file setting every key the az and aws schemas share
+const AZ_MAPPER_FILE: &str = r#"url = "example.azure-devices.net"
+root_cert_path = "/tmp/root.pem"
+topics = ["te/+/+/+/+/m/+"]
+
+[device]
+id = "my-device"
+cert_path = "/tmp/cert.pem"
+
+[mapper]
+timestamp = false
+timestamp_format = "rfc-3339"
+
+[mapper.mqtt]
+max_payload_size = 1024
+
+[bridge]
+topic_prefix = "cloud"
+keepalive_interval = "2m"
+"#;
 
 fn config_dir_with_mapper(name: &str, mapper_toml: &str) -> TempTedgeDir {
     let dir = TempTedgeDir::new();
