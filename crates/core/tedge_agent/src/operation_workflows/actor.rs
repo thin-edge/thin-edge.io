@@ -1,4 +1,5 @@
 use crate::operation_workflows::entity_store_client::EntityStoreClient;
+use crate::operation_workflows::entity_store_client::EntityStoreClientError;
 use crate::operation_workflows::message_box::CommandDispatcher;
 use crate::operation_workflows::message_box::SyncSignalDispatcher;
 use crate::operation_workflows::persist::WorkflowRepository;
@@ -8,6 +9,7 @@ use crate::Capabilities;
 use async_trait::async_trait;
 use camino::Utf8PathBuf;
 use serde_json::json;
+use serde_json::Value;
 use std::collections::HashMap;
 use std::process::Output;
 use std::time::Duration;
@@ -73,7 +75,22 @@ pub struct InternalCommandState(GenericCommandState);
 #[derive(Debug)]
 pub struct ResolvedCommandTarget {
     command_topic: String,
-    entity_type: Option<EntityType>,
+    target: CommandTarget,
+}
+
+#[derive(Debug)]
+enum CommandTarget {
+    /// The command is executed by another agent, or its target cannot be confirmed
+    Ignored,
+    Resolved {
+        entity_type: EntityType,
+        entity_data: Value,
+    },
+    /// The command is executed by this agent, but the data of its target cannot be read
+    Unreadable {
+        entity_type: EntityType,
+        error: EntityStoreClientError,
+    },
 }
 
 pub(crate) struct CommandAwaitingLookup {
@@ -299,6 +316,21 @@ impl WorkflowActor {
             return Ok(());
         };
 
+        // Every new command is looked up, even a command of this device, to read the data of its target entity
+        if state.is_init() {
+            let command = CommandAwaitingLookup {
+                operation,
+                cmd_id,
+                state,
+            };
+            self.start_target_lookup(target, command);
+            return Ok(());
+        }
+
+        // A cleared command must not be executed when the lookup of its target completes,
+        // even a command of this device
+        self.pending_lookups.remove(&state.topic.name);
+
         // The device this agent runs on is matched as `MainDevice`, even when the entity store
         // registered it as a child device: a workflow of a device is registered under `MainDevice`.
         let entity_type = if target == self.device_topic_id {
@@ -310,26 +342,17 @@ impl WorkflowActor {
         {
             // If the command is in progress on this device, the entity type is already recorded in the command board
             command.entity_type
-        } else if state.is_init() {
-            let command = CommandAwaitingLookup {
-                operation,
-                cmd_id,
-                state,
-            };
-            self.start_target_lookup(target, command);
-            return Ok(());
         } else {
-            // A cleared command must not be executed when the lookup of its target completes
-            self.pending_lookups.remove(&state.topic.name);
             // A non-init state command that is not registered in the command board means it was not started by this agent, so it must be ignored
             return Ok(());
         };
 
         self.apply_external_update(entity_type, operation, cmd_id, state)
-            .await
+            .await?;
+        Ok(())
     }
 
-    /// Look up the target of a command in a background task, not to block the processing of other messages
+    /// Look up the target of a command and read its entity data in a background task, not to block the processing of other messages
     fn start_target_lookup(&mut self, target: EntityTopicId, command: CommandAwaitingLookup) {
         let command_topic = command.state.topic.name.clone();
         // A lookup already running for this command applies to the latest state of the command
@@ -345,10 +368,9 @@ impl WorkflowActor {
         let mut sender = self.resolved_target_sender.sender_clone();
         let own_device = self.device_topic_id.clone();
         tokio::spawn(async move {
-            let entity_type = service_of_device(&mut entity_store, &own_device, &target).await;
             let resolved = ResolvedCommandTarget {
                 command_topic,
-                entity_type,
+                target: resolve_command_target(&mut entity_store, &own_device, &target).await,
             };
             if sender.send(resolved).await.is_err() {
                 debug!("The command addressed to {target} is dropped, as the workflow actor has stopped");
@@ -363,25 +385,55 @@ impl WorkflowActor {
         let Some(command) = self.pending_lookups.remove(&resolved.command_topic) else {
             return Ok(());
         };
-        let Some(entity_type) = resolved.entity_type else {
-            return Ok(());
-        };
-        self.apply_external_update(
-            entity_type,
-            command.operation,
-            command.cmd_id,
-            command.state,
-        )
-        .await
+        match resolved.target {
+            CommandTarget::Ignored => Ok(()),
+            CommandTarget::Resolved {
+                entity_type,
+                entity_data,
+            } => {
+                let state = command.state.with_entity_data(entity_data);
+                if let Some(new_state) = self
+                    .apply_external_update(entity_type, command.operation, command.cmd_id, state)
+                    .await?
+                {
+                    self.process_command_update(new_state).await?;
+                }
+                Ok(())
+            }
+            CommandTarget::Unreadable { entity_type, error } => {
+                let operation = command.operation.clone();
+                let mut log_file = self
+                    .open_command_log(&command.state, &operation, &command.cmd_id)
+                    .await;
+                if let Some(new_state) = self
+                    .apply_external_update(
+                        entity_type,
+                        command.operation,
+                        command.cmd_id,
+                        command.state,
+                    )
+                    .await?
+                {
+                    let reason = format!("Failed to read the data of the target entity: {error}");
+                    error!("{operation} operation request cannot be processed: {reason}");
+                    self.publish_command_state(new_state.fail_with(reason), &mut log_file)
+                        .await?;
+                }
+                Ok(())
+            }
+        }
     }
 
+    /// Apply a command update received over MQTT
+    ///
+    /// Return the state of a new command, for the caller to start it.
     async fn apply_external_update(
         &mut self,
         entity_type: EntityType,
         operation: OperationType,
         cmd_id: String,
         state: GenericCommandState,
-    ) -> Result<(), RuntimeError> {
+    ) -> Result<Option<GenericCommandState>, RuntimeError> {
         let step = state.status.clone();
 
         let mut log_file = self.open_command_log(&state, &operation, &cmd_id).await;
@@ -395,8 +447,7 @@ impl WorkflowActor {
             Ok(Some(new_state)) => {
                 self.persist_command_board().await?;
                 if new_state.is_init() {
-                    self.process_command_update(new_state.with_log_path(&log_file.path))
-                        .await?;
+                    return Ok(Some(new_state.with_log_path(&log_file.path)));
                 }
             }
             Err(WorkflowExecutionError::UnknownOperation { operation }) => {
@@ -413,7 +464,7 @@ impl WorkflowActor {
             }
         }
 
-        Ok(())
+        Ok(None)
     }
 
     /// Process a command state update taking any action as defined by the workflow
@@ -1082,6 +1133,27 @@ enum CommandTopicError {
 
     #[error("Not a command topic")]
     InvalidCommandTopic,
+}
+
+async fn resolve_command_target(
+    entity_store: &mut EntityStoreClient,
+    own_device: &EntityTopicId,
+    target: &EntityTopicId,
+) -> CommandTarget {
+    let entity_type = if target == own_device {
+        EntityType::MainDevice
+    } else if let Some(entity_type) = service_of_device(entity_store, own_device, target).await {
+        entity_type
+    } else {
+        return CommandTarget::Ignored;
+    };
+    match entity_store.get_entity_data_with_retries(target).await {
+        Ok(entity_data) => CommandTarget::Resolved {
+            entity_type,
+            entity_data,
+        },
+        Err(error) => CommandTarget::Unreadable { entity_type, error },
+    }
 }
 
 async fn service_of_device(
