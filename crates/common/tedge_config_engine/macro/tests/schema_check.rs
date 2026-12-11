@@ -52,6 +52,35 @@ mod valid {
     }
 }
 
+mod unreadable_derive_source {
+    use super::*;
+
+    tedge_config_engine_macro::define_config! {
+        #[tedge_config(skip_generated_test)]
+        UnreadableDeriveSource {
+            device: {
+                /// Certificate path
+                #[tedge_config(default(from_config_dir = "device-certs/tedge-certificate.pem"))]
+                cert_path: String,
+
+                /// Identifier read from the certificate
+                #[tedge_config(default(from_key_via(key = "device.cert_path", function = "read_file")))]
+                id: String,
+            },
+        }
+    }
+
+    #[test]
+    fn a_default_derived_from_a_missing_file_is_not_a_schema_problem() {
+        let config_dir = tedge_test_utils::fs::TempTedgeDir::new();
+
+        assert_eq!(
+            check_schema::<UnreadableDeriveSourceConfig>(config_dir.path().as_std_path()),
+            Ok(())
+        );
+    }
+}
+
 mod invalid_default {
     use super::*;
 
@@ -204,6 +233,12 @@ fn problems<C: ConfigSchema + BuildFromDto>() -> Vec<String> {
 fn next_port(port: &str) -> Result<Option<u16>, String> {
     let port: u16 = port.parse().map_err(|e| format!("not a port: {e}"))?;
     Ok(Some(port + 1))
+}
+
+fn read_file(path: &str) -> Result<Option<String>, String> {
+    std::fs::read_to_string(path)
+        .map(Some)
+        .map_err(|e| format!("cannot read {path}: {e}"))
 }
 
 fn generated_id() -> String {

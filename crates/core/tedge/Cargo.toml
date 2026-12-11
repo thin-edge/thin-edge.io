@@ -52,6 +52,7 @@ rpassword = { workspace = true }
 rumqttc = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+shell-words = { workspace = true, optional = true }
 strum_macros = { workspace = true }
 tar = { workspace = true }
 tedge-agent = { workspace = true }
@@ -116,7 +117,11 @@ default = ["aws", "azure", "c8y"]
 aws = ["tedge-mapper/aws"]
 azure = ["tedge-mapper/azure"]
 c8y = ["tedge-mapper/c8y"]
-mapper-config = ["dep:tedge_mapper_config", "dep:tedge_config_engine"]
+mapper-config = [
+    "dep:shell-words",
+    "dep:tedge_mapper_config",
+    "dep:tedge_config_engine",
+]
 integration-test = []
 
 

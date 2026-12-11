@@ -369,6 +369,10 @@ impl ConfigOps for CollidingMapper {
         Err(self.error())
     }
 
+    fn read_explicit(&self, _key: &str) -> Result<Option<String>, ConfigError> {
+        Err(self.error())
+    }
+
     async fn mutate(&mut self, _key: &str, _action: Action) -> Result<(), ConfigError> {
         Err(self.error())
     }

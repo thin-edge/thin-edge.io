@@ -4,7 +4,7 @@ use crate::command::BuildCommand;
 use crate::command::Command;
 use crate::ConfigError;
 
-mod common;
+pub(super) mod common;
 mod inspect;
 mod test_command;
 

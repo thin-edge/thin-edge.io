@@ -6,12 +6,15 @@ use std::fmt;
 use tedge_config_engine::list_file_aliases;
 use tedge_config_engine::ops::ConfigOps;
 use tedge_config_engine::ops::TypedConfigOps;
+use tedge_config_engine::ConfigError;
 use tedge_config_engine::ConfigManager;
 use tedge_config_engine::ConfigSchema;
 use tedge_config_engine::EnvOverrides;
 use tedge_config_engine::KeyEntry;
 use tedge_utils::paths::ManagedFile;
 
+use crate::aws::AwsMapperConfig;
+use crate::az::AzMapperConfig;
 use crate::c8y::C8yMapperConfig;
 use crate::schema::MapperConfig;
 use crate::CloudType;
@@ -62,10 +65,9 @@ impl CloudSchema {
     ) -> Box<dyn ConfigOps> {
         match self {
             Self::C8y => load::<C8yMapperConfig>(config_dir, file, env_prefixes, env).await,
-            // az and aws read with the generic schema until their own land
-            Self::Generic | Self::Az | Self::Aws => {
-                load::<MapperConfig>(config_dir, file, env_prefixes, env).await
-            }
+            Self::Az => load::<AzMapperConfig>(config_dir, file, env_prefixes, env).await,
+            Self::Aws => load::<AwsMapperConfig>(config_dir, file, env_prefixes, env).await,
+            Self::Generic => load::<MapperConfig>(config_dir, file, env_prefixes, env).await,
         }
     }
 
@@ -73,7 +75,9 @@ impl CloudSchema {
     pub fn empty(self, config_dir: &Utf8Path, file: ManagedFile) -> Box<dyn ConfigOps> {
         match self {
             Self::C8y => empty::<C8yMapperConfig>(config_dir, file),
-            Self::Generic | Self::Az | Self::Aws => empty::<MapperConfig>(config_dir, file),
+            Self::Az => empty::<AzMapperConfig>(config_dir, file),
+            Self::Aws => empty::<AwsMapperConfig>(config_dir, file),
+            Self::Generic => empty::<MapperConfig>(config_dir, file),
         }
     }
 
@@ -81,18 +85,36 @@ impl CloudSchema {
     pub fn entries(self, config_dir: &Utf8Path) -> Vec<KeyEntry> {
         match self {
             Self::C8y => entries::<C8yMapperConfig>(config_dir),
-            Self::Generic | Self::Az | Self::Aws => entries::<MapperConfig>(config_dir),
+            Self::Az => entries::<AzMapperConfig>(config_dir),
+            Self::Aws => entries::<AwsMapperConfig>(config_dir),
+            Self::Generic => entries::<MapperConfig>(config_dir),
         }
     }
 
-    /// Whether this schema has the leaf `key` and accepts its value in
-    /// `table`, a file holding only that key
-    pub(crate) fn accepts(self, config_dir: &Utf8Path, key: &str, table: &toml::Table) -> bool {
+    /// Why this schema can't keep the leaf `key` with its `value`, or `None`
+    /// if it can; `table` is a file holding only that key
+    pub(crate) fn rejection(
+        self,
+        config_dir: &Utf8Path,
+        key: &str,
+        value: &toml::Value,
+        table: &toml::Table,
+    ) -> Option<Rejection> {
         match self {
-            Self::C8y => accepts::<C8yMapperConfig>(config_dir, key, table),
-            Self::Generic | Self::Az | Self::Aws => accepts::<MapperConfig>(config_dir, key, table),
+            Self::C8y => rejection::<C8yMapperConfig>(config_dir, key, value, table),
+            Self::Az => rejection::<AzMapperConfig>(config_dir, key, value, table),
+            Self::Aws => rejection::<AwsMapperConfig>(config_dir, key, value, table),
+            Self::Generic => rejection::<MapperConfig>(config_dir, key, value, table),
         }
     }
+}
+
+/// Why a schema can't keep a key that another schema's file has
+pub(crate) enum Rejection {
+    /// The schema has no such key
+    UnknownKey,
+    /// The schema has the key, but doesn't accept its value for this reason
+    InvalidValue(String),
 }
 
 impl fmt::Display for CloudSchema {
@@ -154,16 +176,41 @@ fn entries<S: ConfigSchema>(config_dir: &Utf8Path) -> Vec<KeyEntry> {
     manager::<S>(config_dir).key_entries::<S::Dto>()
 }
 
-fn accepts<S: ConfigSchema>(config_dir: &Utf8Path, key: &str, table: &toml::Table) -> bool {
+fn rejection<S>(
+    config_dir: &Utf8Path,
+    key: &str,
+    value: &toml::Value,
+    table: &toml::Table,
+) -> Option<Rejection>
+where
+    S: ConfigSchema,
+    S::Dto: for<'a> Facet<'a> + Default,
+{
     let manager = manager::<S>(config_dir);
     let known = manager.keys::<S::Dto>().iter().any(|k| k == key)
         || list_file_aliases(<S::Dto as Facet>::SHAPE, "")
             .iter()
             .any(|k| k == key);
-    known
-        && toml::to_string(table)
-            .ok()
-            .is_some_and(|content| facet_toml::from_str::<S::Dto>(&content).is_ok())
+    if !known {
+        return Some(Rejection::UnknownKey);
+    }
+    let content = match toml::to_string(table) {
+        Ok(content) => content,
+        Err(e) => return Some(Rejection::InvalidValue(e.to_string())),
+    };
+    let toml_error = facet_toml::from_str::<S::Dto>(&content).err()?;
+    // facet_toml describes the failure in terms of the value type's fields.
+    // Setting the value as `tedge config set` would gives the type's own
+    // message, which is written for the user.
+    let value = match value {
+        toml::Value::String(value) => value.clone(),
+        other => other.to_string(),
+    };
+    let reason = match manager.set(&mut S::Dto::default(), key, &value) {
+        Err(ConfigError::ParseError(reason)) => reason,
+        _ => toml_error.to_string(),
+    };
+    Some(Rejection::InvalidValue(reason))
 }
 
 fn manager<S: ConfigSchema>(config_dir: &Utf8Path) -> ConfigManager {
