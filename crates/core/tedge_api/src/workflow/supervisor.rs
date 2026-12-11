@@ -238,14 +238,6 @@ impl WorkflowSupervisor {
             .and_then(|workflow| workflow.get_action(command_state))
     }
 
-    /// Returns `true` when the current workflow of an operation has a `${.entity.*}` expression
-    pub fn uses_entity_data(&self, entity_type: EntityType, operation: &OperationType) -> bool {
-        self.workflows
-            .get(&(entity_type, operation.clone()))
-            .and_then(WorkflowVersions::current_workflow)
-            .is_some_and(OperationWorkflow::uses_entity_data)
-    }
-
     /// Returns the builtin operation triggered just before the current state of a command,
     /// along with the state triggering this builtin operation,
     /// unless another kind of step can also lead to the current state
