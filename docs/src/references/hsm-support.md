@@ -8,8 +8,8 @@ description: Current state of HSM support in %%te%%.
 authentication between the device and the cloud.
 
 With this feature, %%te%% uses an Hardware Security Module (HSM) to store the private key of the
-device, preventing this key to be stolen. Device authentication is then delegated by %%te%% to the
-module using the `PKCS#11` protocol when a TLS connection is established.
+device, preventing this key from being stolen. Device authentication is then delegated by %%te%% to
+the module using the `PKCS#11` protocol when a TLS connection is established.
 
 When running `tedge connect` or `tedge reconnect` command, as part of a TLS handshake with the
 remote MQTT broker, a proof of ownership of the device certificate is required.
@@ -23,9 +23,209 @@ Any HSM which has a `PKCS#11` interface are supported, some examples of such mod
 * TPM 2.0 (Trusted Platform Module)
 * ARM TrustZone (via OP-TEE)
 
-For now, HSM is only used for the TLS MQTT connection between the device and C8y cloud.
-Additionally, the built-in bridge has to be used and the user has to device certificate corresponds
-to private key stored in the HSM (a step that depends on the actual key).
+For now, HSM is only used for the MQTT TLS client authentication between the device and C8y cloud.
+Additionally, the built-in bridge has to be used.
+
+## Setup guide
+<!-- split the guide into a separate page under "Operate Devices" category? -->
+<!-- NOTE: when updating this guide, update related test hsm_setup_guide.robot -->
+
+The following guide shows how to connect to Cumulocity using a PKCS #11 cryptographic token for
+authentication. Instead of using a dedicated hardware token, we'll create a software token using
+[SoftHSM2](https://github.com/softhsm/softHSMv2), generate a new key and certificate, and connect to
+the cloud.
+
+:::info
+
+While this guide uses SoftHSM2 to demonstrate the feature, be aware that in a real production
+setting you'll probably be using a hardware token. The process of setting up the token itself may be
+different for each token type, as well as require using a different PKCS #11 dynamic library, but in
+all cases, the goal is to:
+
+- configure %%te%% to enable cryptoki and setup correct library path/socket path and PIN
+- initialize the token (if uninitialized)
+- generate a keypair on the HSM and configure %%te%% to use it
+- obtain the certificate derived from the new key and configure %%te%% to use it
+- connect to the cloud using the new key
+
+:::
+
+### Step 1: Install and configure SoftHSM {#step-1}
+
+Install SoftHSM2 and configure %%te%% to use it. It will provide the PKCS #11 library we will be
+using and tokens we can initialize.
+
+```sh
+sudo apt-get install -y softhsm2 # install softhsm
+
+# add tedge to softhsm group so it can create and access tokens and keys
+sudo usermod -a -G softhsm tedge
+sudo usermod -a -G softhsm $(id -un)
+
+# configure %%te%% to use softhsm
+tedge config set device.cryptoki.mode module
+tedge config set device.cryptoki.module_path /lib/softhsm/libsofthsm2.so
+
+# set pin which will be used for logging into the token
+tedge config set device.cryptoki.pin 123456
+```
+
+Then let's list connected tokens to see if everything works correctly:
+
+```sh
+tedge hsm list-tokens
+```
+
+```text title="Output"
+Slot 0
+  Label:        <uninitialized>
+  Initialized:  no
+  Model:        SoftHSM v2
+  Manufacturer: SoftHSM project
+  Serial:       
+  URI:          pkcs11:model=SoftHSM%20v2;slot-id=0
+```
+
+If you see the SoftHSM uninitialized token, proceed to step 2. If the token isn't reachable from the
+%%te%% device, e.g. because system libc doesn't support dynamically loading libraries, you can use
+[tedge-p11-server](../references/tedge-p11-server.md) to use cryptoki library on a different device.
+
+For more details on SoftHSM configuration, see [SoftHSM
+README](https://github.com/softhsm/softHSMv2?tab=readme-ov-file#configure-1).
+
+### Step 2: Initialize the token
+
+Initialize the SoftHSM token. SO PIN and user PIN will be initialized to the value from
+`device.cryptoki.pin`:
+<!-- FEATURE: should we add an option to prompt for pin in `tedge hsm init`? -->
+
+:::tip
+When providing PKCS #11 URI arguments, be sure to enclose them with `""`, so unescaped `;` won't
+cause the shell to split the command.
+:::
+
+```sh
+tedge hsm init "pkcs11:model=SoftHSM%20v2;slot-id=0"
+```
+
+```text title="Output"
+A PKCS #11 token is initialized and ready to use.
+You can now create a keypair on it, e.g. `tedge hsm create-key "pkcs11:model=SoftHSM%20v2;manufacturer=SoftHSM%20project;serial=61487a3e6d6e7b1f;token=tedge"`.
+pkcs11:model=SoftHSM%20v2;manufacturer=SoftHSM%20project;serial=61487a3e6d6e7b1f;token=tedge
+```
+<!-- TODO: printing token URI below the user-directed message with no context can be a bit misleading
+This is a URI of the token, so the top line should say something like:
+Initialized token: pkcs11:model=SoftHSM%20v2;manufacturer=SoftHSM%20project;serial=61487a3e6d6e7b1f;token=tedge
+But #token-initialization section suggests using the command in scripts
+so actually we would have to check if the output is interactive -->
+
+For more information about initializing tokens, see the [Token Initialization](#token-initialization) section.
+
+### Step 3: Generate a new keypair
+
+Generate a new keypair on the token:
+
+```sh
+tedge hsm create-key "pkcs11:model=SoftHSM%20v2;manufacturer=SoftHSM%20project;serial=61487a3e6d6e7b1f;token=tedge"
+```
+
+```text title="Output"
+New keypair was successfully created.
+Key URI: pkcs11:model=SoftHSM%20v2;manufacturer=SoftHSM%20project;serial=61487a3e6d6e7b1f;token=tedge;id=%85%9A%E9%4E%37%B1%4E%65%89%71%52%A7%D4%CD%C3%55%54%DB%85%4B;object=tedge
+Public key:
+-----BEGIN PUBLIC KEY-----
+BDvCHVJIM4QzUdQD48vXXnpeVrACo//Z5BQqebD0XEb98QXJctgliAYHZQc5G0IR
+BkcJ724hBP2nkUUWPeHWPQM=
+-----END PUBLIC KEY-----
+
+
+The `device.key_uri` configuration setting was updated with the newly created key's URI
+```
+<!-- TODO: similarly to token init, if create-key is supposed to be used in scripts, then it should detect if output is interactive to print user-directed messages -->
+<!-- FEATURE: should we prompt for confirmation before rewriting device.key_uri? What if somebody wants to
+create a new key but doesn't want to change the current one? -->
+<!-- FEATURE: maybe we could print some details about generated key, like type or size. Ideally there should be a single function for printing a key used in `list-keys` that could also be used here. -->
+
+For more details about generating new keys, see the [Key generation](#key-generation) section.
+
+### Step 4: Obtain a certificate
+
+Create a certificate using the new keypair. The simplest approach is to use the `tedge cert
+download` command, which will send a CSR to the configured CA and download the signed certificate.
+With Cumulocity, you use the Device Registration feature to register the device on your tenant and
+then download a certificate signed by the CA:
+
+```sh
+tedge cert download c8y --device-id hsm-device --one-time-password <PASSWORD>
+```
+
+```text title="Output"
+Register the device on thin-edge-io.eu-latest.cumulocity.com:
+
+    device id:         test-hsm-device
+
+    Open the following URL to register the device, filling in the one-time password:
+
+    https://thin-edge-io.eu-latest.cumulocity.com/apps/devicemanagement/index.html#/deviceregistration?externalId=test-hsm-device&one-time-password=
+
+Waiting for the device to be registered ...
+
+Certificate downloaded successfully
+    => the device can now be connected
+
+Certificate:   /etc/tedge/device-certs/tedge-certificate.pem
+Subject:       CN=test-hsm-device, O=Thin Edge, OU=Device
+Issuer:        C=United States, O=Cumulocity, CN=t493319102
+Status:        VALID (expires in: 364d 23h 59m 59s)
+Valid from:    Fri, 11 Dec 2026 14:44:03 +0000
+Valid until:   Sat, 11 Dec 2027 14:44:03 +0000
+Serial number: 1797000243264 (0x1a2658fa840)
+Thumbprint:    6156E068FBE449877946528ABAB39F55BDFA5DAA
+```
+<!-- FIXME: the upper part telling the user to "Open the following URL" doesn't make much sense with
+--one-time-password because thin-edge itself makes the request using the provided password -->
+
+<!-- TODO: provide instructions for this as well? -->
+Alternatively, you can upload a self-signed certificate.
+
+### Step 5: Reconnect
+
+1. Enable the built-in bridge. PKCS #11 doesn't work when using mosquitto as a bridge.
+    ```sh
+    tedge config set mqtt.bridge.built_in true
+    ```
+
+2. Connect to c8y
+
+    ```sh
+    tedge connect c8y
+    ```
+
+    ```text title="Output"
+    Connecting to Cumulocity:
+            mapper configuration file: /etc/tedge/mappers/c8y/mapper.toml
+            device id: test-hsm-device
+            cloud profile: <none>
+            cloud host: thin-edge-io.eu-latest.cumulocity.com:8883
+            auth type: Certificate
+            certificate file: /etc/tedge/device-certs/tedge-certificate.pem
+            cryptoki: socket (key: pkcs11:model=SoftHSM%20v2;manufacturer=SoftHSM%20project;serial=61487a3e6d6e7b1f;token=tedge;id=%85%9A%E9%4E%37%B1%4E%65%89%71%52%A7%D4%CD%C3%55%54%DB%85%4B;object=tedge)
+            bridge: built-in
+            service manager: systemd
+            mosquitto version: 2.1.2
+            proxy: Not configured
+    Updating bridge rule templates... ✓
+    Creating device in Cumulocity cloud... ✓
+    Restarting mosquitto... ✓
+    Waiting for mosquitto to be listening for connections... ✓
+    Enabling tedge-mapper-c8y... ✓
+    Verifying device is connected to cloud... ✓
+    Checking Cumulocity is connected to intended tenant... ✓
+    Enabling tedge-agent... ✓
+    ```
+
+    `cryptoki: socket (key: pkcs11:...` in the connection summary confirms that we connected using
+    the key from our token.
 
 ## Configuration
 
@@ -37,8 +237,8 @@ the provider that tedge will use.
 
 There are 2 providers:
 
-- `module`: tedge will load the a P11 library directly. Can be used when PKCS 11 cryptographic
-  tokens are directly reachable
+- `module`: tedge will load a PKCS11 library directly. Can be used when PKCS 11 cryptographic
+  tokens are directly reachable from the %%te%% device.
 - `socket`: tedge will connect to [`tedge-p11-server`](../references/tedge-p11-server.md) proxy via
   a UNIX socket. This can be used when cryptographic tokens are not accessible from `tedge`, for
   example when running inside an isolated container.
@@ -103,176 +303,7 @@ so `tedge hsm change-pin` reports that there is nothing to change,
 and `tedge hsm init` treats an already initialized token as ready to use.
 :::
 
-## Setup guide
-<!-- split the guide into a separate page under "Operate Devices" category? -->
-<!-- also would be nice to write a test for this guide -->
-
-The following guide shows how to connect to Cumulocity using a PKCS #11 cryptographic token. Instead
-of using a dedicated hardware token, we'll create a software token using
-[SoftHSM2](https://github.com/softhsm/softHSMv2) and import currently used private key on it.
-
-:::note
-
-While this guide uses SoftHSM2 to demonstrate the feature, be aware that in a real production
-setting you'll probably be using a different, hardware token. The process of setting up the token
-itself may be different for each token type, as well as require using a different PKCS #11 dynamic
-library, but in all cases, the goal is to:
-
-- store the private key on the HSM
-- store the corresponding certificate on the file system
-- set `device.cert_path` to the certificate path
-- set `device.cryptoki.module_path` to the correct PKCS #11 dynamic library
-- set `device.cryptoki.pin` and `device.cryptoki.uri` accordingly to the local HSM settings
-
-:::
-
-### Step 1: Setup the cryptographic token {#step-1-hsm-setup}
-
-1. Install SoftHSM2 (to create the token and key) and `p11tool` (to view the [PKCS #11 URI][p11uri]
-   of the key).
-
-    ```sh
-    sudo apt-get install -y softhsm2 gnutls-bin
-    ```
-
-    [p11uri]: https://www.rfc-editor.org/rfc/rfc7512
-
-For SoftHSM configuration, see [SoftHSM README](https://github.com/softhsm/softHSMv2?tab=readme-ov-file#configure-1).
-
-2. Add tedge and current user to `softhsm` group. Only users belonging to `softhsm` group can view
-   and manage SoftHSM tokens. After adding your own user, remember to logout and login for changes
-   to take effect. Alternatively, you can just run `softhsm2-util` and `p11tool` with `sudo`.
-
-   ```sh
-    sudo usermod -a -G softhsm tedge
-    sudo usermod -a -G softhsm $(id -un)
-   ```
-
-3. Create a new SoftHSM token. You'll be prompted for a PIN for a regular user and security officer
-   (SO). The rest of the guide assumes PIN=123456, but you're free to use a different one.
-
-    ```sh
-    softhsm2-util --init-token --slot 0 --label my-token
-    ```
-
-4. Import the private key to the created token. Make sure to use the correct PIN value for a regular
-   user from the previous step.
-
-    ```sh
-    PUB_PRIV_KEY=$(
-        cat "$(tedge config get device.key_path)" && cat "$(tedge config get device.cert_path)"
-    )
-    softhsm2-util \
-        --import <(echo "$PUB_PRIV_KEY") \
-        --token my-token \
-        --label my-key \
-        --id 01 \
-        --pin 123456 \
-    ```
-
-5. Get the URI of the key
-
-    First, see what tokens are available
-
-    ```sh
-    p11tool --list-tokens
-    ```
-
-    ```sh title="Output"
-    ...
-    Token 2:
-        URL: pkcs11:model=SoftHSM%20v2;manufacturer=SoftHSM%20project;serial=83f9cf49039c051a;token=my-token
-        Label: my-token
-        Type: Generic token
-        Flags: RNG, Requires login
-        Manufacturer: SoftHSM project
-        Model: SoftHSM v2
-        Serial: 83f9cf49039c051a
-        Module: /usr/lib/x86_64-linux-gnu/softhsm/libsofthsm2.so
-    ...
-    ```
-
-    Now check if the private key object is in the token. You may need to login, provide the regular
-    user PIN and also provide token URL(URI) if multiple tokens are connected:
-
-    ```sh
-    p11tool --login --set-pin=123456 --list-privkeys "pkcs11:model=SoftHSM%20v2;manufacturer=SoftHSM%20project;serial=83f9cf49039c051a;token=my-token"
-    ```
-    ```sh title="Output"
-    Object 0:
-        URL: pkcs11:model=SoftHSM%20v2;manufacturer=SoftHSM%20project;serial=83f9cf49039c051a;token=my-token;id=%01;object=my-key;type=private
-        Type: Private key (EC/ECDSA-SECP256R1)
-        Label: my-key
-        Flags: CKA_PRIVATE; CKA_SENSITIVE;
-        ID: 01
-    ```
-
-### Step 2: %%te%% setup {#step-2-tedge-setup}
-
-Next, we're going to configure `tedge` to use the token directly using module mode.
-
-If that mode doesn't work for you, because of the token can't be accessed for some reason or you
-can't dynamically load the PKCS #11 library, see how to [use `tedge-p11-server`](./tedge-p11-server.md).
-
-Using the module mode, the cryptoki module will be loaded by the dynamic loader
-and used for signing. If there are many tokens or private keys we also need to
-provide the URI for the key to select a correct one.
-
-1. Enable the module mode and set the module and the key URI.
-    ```sh
-    tedge config set device.cryptoki.mode module
-    tedge config set device.cryptoki.module_path /usr/lib/x86_64-linux-gnu/softhsm/libsofthsm2.so
-    tedge config set device.key_uri "pkcs11:model=SoftHSM%20v2;manufacturer=SoftHSM%20project;serial=83f9cf49039c051a;token=my-token;id=%01;object=my-key;type=private"
-    ```
-
-    :::note
-
-    `[cloud].device.key_uri` config setting corresponds to the usual `[cloud].device.key_path` setting,
-    but instead of pointing to the private key file, it contains the URI for a given cloud.
-
-    :::
-
-### Step 3: Reconnect {#step-3-reconnect}
-
-1. Enable the built-in bridge. PKCS #11 doesn't work when using mosquitto as a bridge.
-    ```sh
-    tedge config set mqtt.bridge.built_in true
-    ```
-
-2. Reconnect to c8y
-
-    ```sh
-    tedge reconnect c8y
-    ```
-
-    ```sh title="tedge reconnect c8y"
-    Disconnecting from Cumulocity
-    Removing bridge config file... ✓
-    Disabling tedge-mapper-c8y... ✓
-    reconnect to Cumulocity cloud.:
-            device id: marcel-hsm-device-rsa
-            cloud profile: <none>
-            cloud host: thin-edge-io.eu-latest.cumulocity.com:8883
-            auth type: Certificate
-            certificate file: /etc/tedge/device-certs/rsa/tedge-certificate.pem
-            cryptoki: true
-            bridge: built-in
-            service manager: systemd
-            mosquitto version: 2.0.20
-            proxy: Not configured
-    Creating device in Cumulocity cloud... ✓
-    Restarting mosquitto... ✓
-    Waiting for mosquitto to be listening for connections... ✓
-    Enabling tedge-mapper-c8y... ✓
-    Verifying device is connected to cloud... ✓
-    Checking Cumulocity is connected to intended tenant... ✓
-    Enabling tedge-agent... ✓
-    ```
-
-    `cryptoki: true` in the connection summary confirms that we connected using our PKCS #11 token.
-
 ## Key selection {#key-selection}
-
 <!-- at the moment this isn't tested very extensively -->
 
 `tedge` or `tedge-p11-server` will try to find a private key even if the URI is not provided. In
@@ -306,8 +337,10 @@ tedge hsm init
 
 The command prints the resulting token URI to `stdout` (and human-readable status to `stderr`):
 
-```sh title="Output"
-pkcs11:model=SoftHSM%20v2;manufacturer=SoftHSM%20project;serial=a30ed1ca6244fc5f;token=tedge
+```text title="Output"
+A PKCS #11 token is initialized and ready to use.
+You can now create a keypair on it, e.g. `tedge hsm create-key "pkcs11:model=SoftHSM%20v2;manufacturer=SoftHSM%20project;serial=61487a3e6d6e7b1f;token=tedge"`.
+pkcs11:model=SoftHSM%20v2;manufacturer=SoftHSM%20project;serial=61487a3e6d6e7b1f;token=tedge
 ```
 
 :::note
