@@ -19,7 +19,7 @@ which cooperate with %%te%% over MQTT and HTTP along a JSON API,
 to address any hardware, protocol or use-case specificity.
 
 As such, %%te%% is good choice for implementing smart-equipment
-that collect in-situ real-time data, perform analytics on the edge, forward key data to the cloud,  
+that collect in-situ real-time data, perform analytics on the edge, forward key data to the cloud,
 and need to be secured, configured and updated at scale.
 
 ## How to start {#start}

@@ -316,7 +316,7 @@ as in `input.mqtt.topics = [ "te/device/${params.child}/service/${params.service
 
 Flows can be parameterized with configuration values specific to the mapper running these flows.
 
-All the values defined in the [`mapper.toml`](../user-defined-mappers/#mappertoml) file — including user-defined ones —  
+All the values defined in the [`mapper.toml`](../user-defined-mappers/#mappertoml) file — including user-defined ones —
 can substitute [`${mapper.*}` expressions](../user-defined-mappers/#template-variables-mapper)
 in a flow `.toml` definition, in a similar manner as for [parameters](#parameters).
 
