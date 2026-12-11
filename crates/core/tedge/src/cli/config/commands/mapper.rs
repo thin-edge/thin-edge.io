@@ -103,7 +103,7 @@ impl Command for MapperMutateConfigCommand {
                     refused_change_report(&self.description(), &command, &key, &path, &deleted);
                 eprintln!("{report}");
                 let error = ConfigError::ChangeDeletesKeys { key, path, deleted };
-                Err(Fancy::already_printed(anyhow::Error::new(error)).into())
+                Err(Fancy::printed_by_caller(anyhow::Error::new(error)).into())
             }
             result => result.map_err(|e| anyhow::Error::new(e).into()),
         }
