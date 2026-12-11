@@ -59,6 +59,10 @@ pub(crate) fn default_entity_type() -> EntityType {
     EntityType::MainDevice
 }
 
+pub(crate) fn default_entity_data() -> Value {
+    json!({})
+}
+
 /// An OperationWorkflow defines the state machine that rules an operation
 #[derive(Clone, Debug)]
 pub struct OperationWorkflow {

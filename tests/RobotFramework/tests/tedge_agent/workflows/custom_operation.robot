@@ -331,6 +331,21 @@ Reject a workflow setting sudo on a state that runs no script
     ...    Execute Command    rm -f /etc/tedge/operations/elevated-proceed.toml
     ...    AND    Get Logs
 
+Pass the data of the target entity to a workflow script
+    Execute Command    tedge mqtt pub --retain te/device/main///twin/robot_version '"1.2.3"'
+    Execute Command
+    ...    tedge mqtt pub --retain te/device/main///cmd/entity-data/robot-entity-2 '{"status":"init"}'
+    ${messages}    Should Have MQTT Messages
+    ...    te/device/main///cmd/entity-data/robot-entity-2
+    ...    message_pattern=.*successful.*
+    ...    maximum=1
+    Should Contain    ${messages[0]}    item="topic_id":"device/main//"
+    Should Contain    ${messages[0]}    item="type":"device"
+    Should Contain    ${messages[0]}    item="version":"1.2.3"
+    [Teardown]    Run Keywords
+    ...    Execute Command    tedge mqtt pub --retain te/device/main///twin/robot_version ''
+    ...    AND    Get Logs
+
 
 *** Keywords ***
 Custom Test Setup
@@ -373,6 +388,7 @@ Copy Configuration Files
     ThinEdgeIO.Transfer To Device    ${CURDIR}/lite_device_profile.example.txt    /etc/tedge/operations/
     ThinEdgeIO.Transfer To Device    ${CURDIR}/issue-2896.toml    /etc/tedge/operations/
     ThinEdgeIO.Transfer To Device    ${CURDIR}/issue-3079.toml    /etc/tedge/operations/
+    ThinEdgeIO.Transfer To Device    ${CURDIR}/entity-data.toml    /etc/tedge/operations/
 
 Execute Operation Workflow
     [Arguments]    ${operation}    ${cmd_id}

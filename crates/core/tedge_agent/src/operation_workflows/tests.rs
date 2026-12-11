@@ -9,6 +9,7 @@ use crate::operation_workflows::config::OperationConfig;
 use crate::operation_workflows::entity_store_client::EntityStoreClient;
 use crate::software_manager::actor::SoftwareCommand;
 use crate::Capabilities;
+use certificate::CloudHttpConfig;
 use serde_json::json;
 use std::process::Output;
 use std::sync::Arc;
@@ -43,6 +44,9 @@ use tedge_api::commands::SoftwareRequestResponseSoftwareList;
 use tedge_api::commands::SoftwareUpdateCommandPayload;
 use tedge_api::entity::EntityMetadata;
 use tedge_api::entity::EntityType;
+use tedge_api::entity_store;
+use tedge_api::http_url::EntityStoreUrls;
+use tedge_api::http_url::Protocol;
 use tedge_api::mqtt_topics::EntityTopicId;
 use tedge_api::mqtt_topics::MqttSchema;
 use tedge_api::mqtt_topics::OperationType;
@@ -1821,6 +1825,23 @@ async fn a_command_cleared_during_the_lookup_of_its_target_is_not_executed() {
 
 #[tokio::test]
 async fn a_command_for_this_device_is_processed_while_the_target_of_another_command_is_looked_up() {
+    let mut entity_store = mockito::Server::new_async().await;
+    let child = EntityMetadata::child_device("child01".to_string()).unwrap();
+    entity_store
+        .mock("GET", "/te/v1/entities/device/child01/service/collectd")
+        .with_status(500)
+        .create_async()
+        .await;
+    entity_store
+        .mock("GET", "/te/v1/entities/device/child01//")
+        .with_body(serde_json::to_string(&child).unwrap())
+        .create_async()
+        .await;
+    entity_store
+        .mock("GET", "/te/v1/entities/device/child01///twin")
+        .with_body("{}")
+        .create_async()
+        .await;
     let TestHandler {
         tmp_dir,
         mut mqtt_box,
@@ -1828,23 +1849,23 @@ async fn a_command_for_this_device_is_processed_while_the_target_of_another_comm
         ..
     } = spawn_workflow_actor(
         Arc::new(TempTedgeDir::new()),
-        "device/main//",
+        "device/child01//",
         vec![],
-        FakeEntityStore::Unresponsive,
+        FakeEntityStore::Remote(entity_store.host_with_port()),
     )
     .await
     .unwrap();
 
     mqtt_box
         .send(MqttMessage::new(
-            &Topic::new_unchecked("te/device/main/service/collectd/cmd/restart/1"),
+            &Topic::new_unchecked("te/device/child01/service/collectd/cmd/restart/1"),
             r#"{"status":"init"}"#,
         ))
         .await
         .unwrap();
     mqtt_box
         .send(MqttMessage::new(
-            &Topic::new_unchecked("te/device/main///cmd/restart/2"),
+            &Topic::new_unchecked("te/device/child01///cmd/restart/2"),
             r#"{"status":"init"}"#,
         ))
         .await
@@ -1852,7 +1873,7 @@ async fn a_command_for_this_device_is_processed_while_the_target_of_another_comm
 
     restart_box
         .assert_received([RestartCommand {
-            target: "device/main//".parse().unwrap(),
+            target: "device/child01//".parse().unwrap(),
             cmd_id: "2".to_string(),
             payload: RestartCommandPayload {
                 status: CommandStatus::Scheduled,
@@ -1921,6 +1942,281 @@ async fn a_sub_operation_is_triggered_on_the_same_entity_as_the_calling_command(
         &mut actor_handle,
         "te/device/main/service/collectd/cmd/software_update/sub:restart:1",
         "init",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_service_workflow_reads_the_data_of_the_service_its_command_targets() {
+    let mut nodered = EntityMetadata::new(
+        "device/main/service/nodered".parse().unwrap(),
+        EntityType::Service,
+    )
+    .with_parent("device/main//".parse().unwrap());
+    nodered
+        .twin_data
+        .insert("name".to_string(), "Node-RED".into());
+
+    let TestHandler {
+        mut mqtt_box,
+        mut actor_handle,
+        ..
+    } = spawn_workflow_actor(
+        Arc::new(TempTedgeDir::new()),
+        "device/main//",
+        vec![(
+            "service-restart.toml".to_string(),
+            SERVICE_RESTART_PASSING_ENTITY_DATA.to_string(),
+        )],
+        FakeEntityStore::Entities(vec![nodered]),
+    )
+    .await
+    .unwrap();
+
+    mqtt_box
+        .send(MqttMessage::new(
+            &Topic::new_unchecked("te/device/main/service/nodered/cmd/restart/1"),
+            r#"{"status":"init"}"#,
+        ))
+        .await
+        .unwrap();
+
+    let sub_command = recv_command_state_with_status(
+        &mut mqtt_box,
+        &mut actor_handle,
+        "te/device/main/service/nodered/cmd/software_update/sub:restart:1",
+        "init",
+    )
+    .await;
+
+    assert_eq!(sub_command["name"], json!("Node-RED"));
+    assert_eq!(sub_command["parent"], json!("device/main//"));
+}
+
+#[tokio::test]
+async fn a_device_workflow_reads_the_data_of_the_device_its_command_targets() {
+    let TestHandler {
+        mut mqtt_box,
+        mut actor_handle,
+        ..
+    } = spawn_workflow_actor(
+        Arc::new(TempTedgeDir::new()),
+        "device/main//",
+        vec![(
+            "device-restart.toml".to_string(),
+            DEVICE_RESTART_PASSING_ENTITY_DATA.to_string(),
+        )],
+        FakeEntityStore::Entities(vec![EntityMetadata::main_device(Some(
+            "test-device".into(),
+        ))]),
+    )
+    .await
+    .unwrap();
+
+    mqtt_box
+        .send(MqttMessage::new(
+            &Topic::new_unchecked("te/device/main///cmd/restart/1"),
+            r#"{"status":"init"}"#,
+        ))
+        .await
+        .unwrap();
+
+    let sub_command = recv_command_state_with_status(
+        &mut mqtt_box,
+        &mut actor_handle,
+        "te/device/main///cmd/software_update/sub:restart:1",
+        "init",
+    )
+    .await;
+
+    assert_eq!(sub_command["id"], json!("test-device"));
+}
+
+#[tokio::test]
+async fn the_output_of_a_sub_operation_reads_the_entity_data_of_the_sub_operation() {
+    let TestHandler {
+        mut mqtt_box,
+        mut actor_handle,
+        ..
+    } = spawn_workflow_actor(
+        Arc::new(TempTedgeDir::new()),
+        "device/main//",
+        vec![
+            (
+                "deploy.toml".to_string(),
+                DEPLOY_WRITING_ENTITY_DATA_IN_SUB_OPERATION_OUTPUT.to_string(),
+            ),
+            ("check.toml".to_string(), CHECK.to_string()),
+        ],
+        FakeEntityStore::Entities(vec![]),
+    )
+    .await
+    .unwrap();
+
+    mqtt_box
+        .send(MqttMessage::new(
+            &Topic::new_unchecked("te/device/main///cmd/deploy/1"),
+            r#"{"status":"init"}"#,
+        ))
+        .await
+        .unwrap();
+
+    // The MQTT broker sends the sub-command back to the agent
+    let sub_topic = "te/device/main///cmd/check/sub:deploy:1";
+    let sub_command =
+        recv_command_state_with_status(&mut mqtt_box, &mut actor_handle, sub_topic, "init").await;
+    mqtt_box
+        .send(MqttMessage::new(
+            &Topic::new_unchecked(sub_topic),
+            sub_command.to_string(),
+        ))
+        .await
+        .unwrap();
+
+    let command = recv_command_state_with_status(
+        &mut mqtt_box,
+        &mut actor_handle,
+        "te/device/main///cmd/deploy/1",
+        "successful",
+    )
+    .await;
+
+    assert_eq!(command["target"], json!("device/main//"));
+}
+
+#[tokio::test]
+async fn a_command_for_this_device_fails_when_this_device_is_not_registered() {
+    let mut entity_store = mockito::Server::new_async().await;
+    entity_store
+        .mock("GET", "/te/v1/entities/device/child01//")
+        .with_status(404)
+        .create_async()
+        .await;
+    let TestHandler {
+        mut mqtt_box,
+        mut actor_handle,
+        ..
+    } = spawn_workflow_actor(
+        Arc::new(TempTedgeDir::new()),
+        "device/child01//",
+        vec![],
+        FakeEntityStore::Remote(entity_store.host_with_port()),
+    )
+    .await
+    .unwrap();
+
+    mqtt_box
+        .send(MqttMessage::new(
+            &Topic::new_unchecked("te/device/child01///cmd/restart/1"),
+            r#"{"status":"init"}"#,
+        ))
+        .await
+        .unwrap();
+
+    let failed = recv_command_state_with_status(
+        &mut mqtt_box,
+        &mut actor_handle,
+        "te/device/child01///cmd/restart/1",
+        "failed",
+    )
+    .await;
+
+    assert_eq!(
+        failed["reason"],
+        json!("Failed to read the data of the target entity: No entity is registered as device/child01//")
+    );
+}
+
+#[tokio::test]
+async fn a_command_that_cannot_read_its_entity_data_moves_to_failed_only_once() {
+    let mut entity_store = mockito::Server::new_async().await;
+    entity_store
+        .mock("GET", "/te/v1/entities/device/child01//")
+        .with_status(404)
+        .create_async()
+        .await;
+    let TestHandler {
+        mut mqtt_box,
+        mut actor_handle,
+        ..
+    } = spawn_workflow_actor(
+        Arc::new(TempTedgeDir::new()),
+        "device/child01//",
+        vec![],
+        FakeEntityStore::Remote(entity_store.host_with_port()),
+    )
+    .await
+    .unwrap();
+
+    let topic = "te/device/child01///cmd/restart/1";
+    mqtt_box
+        .send(MqttMessage::new(
+            &Topic::new_unchecked(topic),
+            r#"{"status":"init"}"#,
+        ))
+        .await
+        .unwrap();
+    recv_command_state_with_status(&mut mqtt_box, &mut actor_handle, topic, "failed").await;
+
+    while let Some(msg) = mqtt_box.recv().await {
+        if msg.topic.name == topic {
+            assert!(
+                !msg.payload_str().unwrap().contains(r#""status":"failed""#),
+                "the command moved to failed again: {msg:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_command_for_this_device_cleared_while_its_entity_data_is_read_is_not_executed() {
+    let mut entity_store = mockito::Server::new_async().await;
+    let child = EntityMetadata::child_device("child01".to_string()).unwrap();
+    entity_store
+        .mock("GET", "/te/v1/entities/device/child01//")
+        .with_status(500)
+        .create_async()
+        .await;
+    entity_store
+        .mock("GET", "/te/v1/entities/device/child01//")
+        .with_body(serde_json::to_string(&child).unwrap())
+        .create_async()
+        .await;
+    entity_store
+        .mock("GET", "/te/v1/entities/device/child01///twin")
+        .with_body("{}")
+        .create_async()
+        .await;
+    let TestHandler {
+        mut mqtt_box,
+        mut actor_handle,
+        ..
+    } = spawn_workflow_actor(
+        Arc::new(TempTedgeDir::new()),
+        "device/child01//",
+        vec![],
+        FakeEntityStore::Remote(entity_store.host_with_port()),
+    )
+    .await
+    .unwrap();
+
+    // Consume the builtin restart capability of the device, published on start
+    assert_received_contains_str(&mut mqtt_box, [("te/device/child01///cmd/restart", "{}")]).await;
+
+    let command_topic = Topic::new_unchecked("te/device/child01///cmd/restart/1");
+    mqtt_box
+        .send(MqttMessage::new(&command_topic, r#"{"status":"init"}"#))
+        .await
+        .unwrap();
+    mqtt_box
+        .send(MqttMessage::new(&command_topic, "").with_retain())
+        .await
+        .unwrap();
+
+    assert_no_message_or_actor_exit(
+        &mut mqtt_box,
+        &mut actor_handle,
+        "the command has been cleared",
     )
     .await;
 }
@@ -2405,34 +2701,55 @@ struct TestHandler {
 
 /// A fake entity store, answering the entity lookups of the workflow actor
 enum FakeEntityStore {
-    /// Serve the given entities, answering `None` for any other
+    /// Serve the given entities and the device of the agent, answering `None` for any other
     Entities(Vec<EntityMetadata>),
     /// Fail every lookup, as an entity store that cannot be queried
     Failing,
     FailingOnce(Vec<EntityMetadata>),
-    Unresponsive,
+    /// The entity store of the main device at this address, as read by the agent of a child device
+    Remote(String),
 }
 
 impl FakeEntityStore {
-    async fn serve(self, mut store: FakeServerBox<EntityStoreRequest, EntityStoreResponse>) {
+    async fn serve(
+        self,
+        device: EntityMetadata,
+        mut store: FakeServerBox<EntityStoreRequest, EntityStoreResponse>,
+    ) {
         let mut failed_once = false;
-        while let Some(EntityStoreRequest::Get(target)) = store.recv().await {
+        while let Some(request) = store.recv().await {
+            let (EntityStoreRequest::Get(target) | EntityStoreRequest::GetTwinFragments(target)) =
+                &request
+            else {
+                break;
+            };
             let response = match &self {
-                FakeEntityStore::Unresponsive => continue,
-                // Any response other than `Get` fails the lookup
+                // Any response other than the requested one fails the lookup
                 FakeEntityStore::Failing => EntityStoreResponse::Ok,
                 FakeEntityStore::FailingOnce(_) if !failed_once => {
                     failed_once = true;
                     EntityStoreResponse::Ok
                 }
                 FakeEntityStore::Entities(entities) | FakeEntityStore::FailingOnce(entities) => {
-                    EntityStoreResponse::Get(
-                        entities
-                            .iter()
-                            .find(|entity| entity.topic_id == target)
-                            .cloned(),
-                    )
+                    // The device of the agent comes last, so a test can register it with its own data
+                    let entity = entities
+                        .iter()
+                        .chain([&device])
+                        .find(|entity| entity.topic_id == *target);
+                    match &request {
+                        EntityStoreRequest::GetTwinFragments(_) => {
+                            EntityStoreResponse::GetTwinFragments(
+                                entity
+                                    .map(|entity| entity.twin_data.clone())
+                                    .ok_or_else(|| {
+                                        entity_store::Error::UnknownEntity(target.to_string())
+                                    }),
+                            )
+                        }
+                        _ => EntityStoreResponse::Get(entity.cloned()),
+                    }
                 }
+                FakeEntityStore::Remote(_) => break,
             };
             if store.send(response).await.is_err() {
                 break;
@@ -2531,7 +2848,17 @@ async fn spawn_workflow_actor_with_sudo(
         capabilities: Capabilities::default(),
         sudo,
     };
-    let entity_store_client = EntityStoreClient::local(&mut entity_store_builder);
+    let entity_store_client = match &entity_store {
+        FakeEntityStore::Remote(authority) => EntityStoreClient::remote(
+            EntityStoreUrls::new(authority.as_str().into(), Protocol::Http),
+            CloudHttpConfig::test_value()
+                .client_builder()
+                .build()
+                .unwrap(),
+        ),
+        _ => EntityStoreClient::local(&mut entity_store_builder),
+    };
+    let device = EntityMetadata::new(config.device_topic_id.clone(), EntityType::MainDevice);
     let mut workflow_actor_builder = WorkflowActorBuilder::new(
         config,
         &mut mqtt_builder,
@@ -2560,7 +2887,7 @@ async fn spawn_workflow_actor_with_sudo(
     let inotify_box = inotify_builder.build().with_timeout(TEST_TIMEOUT_MS);
     let script_box = script_builder.build().with_timeout(TEST_TIMEOUT_MS);
 
-    tokio::spawn(entity_store.serve(entity_store_builder.build()));
+    tokio::spawn(entity_store.serve(device, entity_store_builder.build()));
 
     let workflow_actor = workflow_actor_builder.build();
     let tmp_dir_guard = Arc::clone(&tmp_dir);
@@ -2911,4 +3238,68 @@ action = "cleanup"
 
 [failed]
 action = "cleanup"
+"#;
+
+const SERVICE_RESTART_PASSING_ENTITY_DATA: &str = r#"
+operation = "restart"
+type = "service"
+
+[init]
+action = "proceed"
+on_success = "executing"
+
+[executing]
+operation = "software_update"
+input.name = "${.entity.twin.name}"
+input.parent = "${.entity.parent}"
+on_exec = "awaiting_sub_command"
+
+[awaiting_sub_command]
+action = "await-operation-completion"
+on_success = "successful"
+on_error = "failed"
+"#;
+
+const DEVICE_RESTART_PASSING_ENTITY_DATA: &str = r#"
+operation = "restart"
+
+[init]
+action = "proceed"
+on_success = "executing"
+
+[executing]
+operation = "software_update"
+input.id = "${.entity.id}"
+on_exec = "awaiting_sub_command"
+
+[awaiting_sub_command]
+action = "await-operation-completion"
+on_success = "successful"
+on_error = "failed"
+"#;
+
+const DEPLOY_WRITING_ENTITY_DATA_IN_SUB_OPERATION_OUTPUT: &str = r#"
+operation = "deploy"
+
+[init]
+action = "proceed"
+on_success = "executing"
+
+[executing]
+operation = "check"
+on_exec = "awaiting_sub_command"
+
+[awaiting_sub_command]
+action = "await-operation-completion"
+output.target = "${.entity.topic_id}"
+on_success = "successful"
+on_error = "failed"
+"#;
+
+const CHECK: &str = r#"
+operation = "check"
+
+[init]
+action = "proceed"
+on_success = "successful"
 "#;

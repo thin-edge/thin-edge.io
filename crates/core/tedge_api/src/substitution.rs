@@ -60,8 +60,8 @@ impl Record for GenericCommandState {
     /// Extract the JSON value pointed by a path from this command state
     ///
     /// Return None if the path contains unknown fields,
-    /// with the exception that the empty string is returned for an unknown path below the `.payload`,
-    /// the rational being that the payload object represents a free-form value.
+    /// with the exception that the empty string is returned for an unknown path below the `.payload` or the `.entity`,
+    /// the rational being that these objects represent free-form values.
     fn extract_value(&self, path: &str) -> Option<Value> {
         match path {
             "." => Some(json!({
@@ -74,6 +74,14 @@ impl Record for GenericCommandState {
             ".topic.operation" => self.operation().map(|s| s.into()),
             ".topic.cmd_id" => self.cmd_id().map(|s| s.into()),
             ".payload" => Some(self.payload.clone()),
+            ".entity" => Some(self.entity_data().clone()),
+            path if path.starts_with(".entity.") => {
+                let value_path = path.strip_prefix(".entity.")?;
+                let value = json_excerpt(self.entity_data(), value_path)
+                    .cloned()
+                    .unwrap_or_else(|| String::new().into());
+                Some(value)
+            }
             path => {
                 let value_path = path.strip_prefix(".payload.")?;
                 let value = json_excerpt(&self.payload, value_path)
@@ -289,6 +297,63 @@ mod tests {
         );
         assert_eq!(cmd.inject_values_into_template("${.payload.bar[}"), "");
         assert_eq!(cmd.inject_values_into_template("${.payload.bar]}"), "");
+    }
+
+    #[test]
+    fn inject_entity_data_into_parameters() {
+        let topic = Topic::new_unchecked("te/device/main/service/nodered/cmd/restart/123");
+        let command = mqtt_channel::MqttMessage::new(&topic, r#"{"status":"init"}"#);
+        let entity_data = json!({
+            "topic_id": "device/main/service/nodered",
+            "type": "service",
+            "parent": "device/main//",
+            "twin": { "name": "Node-RED" }
+        });
+        let cmd = GenericCommandState::from_command_message(&command)
+            .expect("parsing error")
+            .with_entity_data(entity_data.clone());
+
+        // Valid paths
+        assert_eq!(
+            cmd.inject_values_into_template("${.entity}").to_json(),
+            entity_data
+        );
+        assert_eq!(
+            cmd.inject_values_into_template("${.entity.parent}"),
+            "device/main//"
+        );
+        assert_eq!(
+            cmd.inject_values_into_template("${.entity.twin.name}"),
+            "Node-RED"
+        );
+        assert_eq!(
+            cmd.inject_values_into_template("${.entity.twin}").to_json(),
+            json!({ "name": "Node-RED" })
+        );
+
+        // Paths with no value
+        assert_eq!(cmd.inject_values_into_template("${.entity.id}"), "");
+        assert_eq!(
+            cmd.inject_values_into_template("${.entity.twin.unknown}"),
+            ""
+        );
+    }
+
+    #[test]
+    fn the_whole_command_does_not_include_the_entity_data() {
+        let topic = Topic::new_unchecked("te/device/main///cmd/restart/123");
+        let command = mqtt_channel::MqttMessage::new(&topic, r#"{"status":"init"}"#);
+        let cmd = GenericCommandState::from_command_message(&command)
+            .expect("parsing error")
+            .with_entity_data(json!({"topic_id": "device/main//", "type": "device"}));
+
+        assert_eq!(
+            cmd.inject_values_into_template("${.}").to_json(),
+            json!({
+                "topic": "te/device/main///cmd/restart/123",
+                "payload": { "status": "init" },
+            })
+        );
     }
 
     trait JsonContent {
