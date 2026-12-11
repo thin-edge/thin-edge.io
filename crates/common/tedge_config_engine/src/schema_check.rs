@@ -47,7 +47,9 @@ impl std::error::Error for SchemaProblems {}
 ///
 /// Keys whose default falls back to the root config are skipped: they
 /// cannot resolve without a mounted root config, which is a property of how the
-/// schema is used rather than of the schema itself.
+/// schema is used rather than of the schema itself. So are keys whose derive
+/// function rejects its source value, such as a certificate that hasn't been
+/// created yet, because that depends on the files on the device.
 pub fn check_schema<C: ConfigSchema + BuildFromDto>(
     config_dir: &Path,
 ) -> Result<(), SchemaProblems> {
@@ -89,6 +91,10 @@ pub fn check_schema<C: ConfigSchema + BuildFromDto>(
             // Unset with no default, or an optional fallback to an unset key
             Ok(None) => {}
             Err(ConfigError::NoRootConfig { .. }) => {}
+            // The derive function rejected its source value, e.g. a device
+            // certificate that doesn't exist yet. That depends on the device's
+            // files, not on the schema.
+            Err(ConfigError::DerivedValue { .. }) => {}
             Err(e) => problems.push(format!("{}: default cannot be resolved: {e}", entry.key)),
         }
     }
@@ -96,9 +102,11 @@ pub fn check_schema<C: ConfigSchema + BuildFromDto>(
     // A backstop for whatever the per-key checks cannot see, such as a
     // required key that resolves to nothing. It stops at the first bad field,
     // so it only adds noise once a per-key check has already found something.
+    // A derive failure was already accepted by the per-key checks above.
     if problems.is_empty() && manager.root_dependencies().is_empty() {
-        if let Err(e) = manager.build_reader::<_, C>(&unset, None, "", None) {
-            problems.push(format!("the reader cannot be built from defaults: {e}"));
+        match manager.build_reader::<_, C>(&unset, None, "", None) {
+            Ok(_) | Err(ConfigError::DerivedValue { .. }) => {}
+            Err(e) => problems.push(format!("the reader cannot be built from defaults: {e}")),
         }
     }
 
