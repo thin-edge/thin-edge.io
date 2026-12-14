@@ -240,8 +240,10 @@ jobs:
   # and this does not cause the entire job to fail, instead it silently continues
   # leading to downstream problems (e.g. only publishing half of the artifacts!)
   #
-  # see https://stackoverflow.com/a/67532120/4907315
   # Fail if any `needs` job was not a success.
+  # Don't list known failure results to make this job fail,
+  # because a job that was never assigned a runner has the undocumented result "abandoned".
+  # When you add a job to `needs`, add it to the condition and the echo of the step too.
   # Along with `if: always()`, this allows this job to act as a single required status check for the entire build job
   #
   check-build:
@@ -250,13 +252,10 @@ jobs:
     if: always()
     steps:
     - name: Fail on workflow error
-      run: exit 1
-      if: >-
-        ${{
-          contains(needs.*.result, 'failure')
-          || contains(needs.*.result, 'cancelled')
-          || contains(needs.*.result, 'skipped')
-        }}
+      if: needs.build.result != 'success'
+      run: |
+        echo "build result: ${{ needs.build.result }}"
+        exit 1
 
   # Generate the Software Bill Of Materials (sbom) so that it can be attached
   # to the github release. It is generated on every run (and not only when tagging)
