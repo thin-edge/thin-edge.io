@@ -28,12 +28,12 @@ Additionally, the built-in bridge has to be used.
 
 ## Setup guide
 <!-- split the guide into a separate page under "Operate Devices" category? -->
-<!-- NOTE: when updating this guide, update related test hsm_setup_guide.robot -->
+<!-- NOTE: when updating this guide, update related tests in hsm_setup_guide.robot -->
 
 The following guide shows how to connect to Cumulocity using a PKCS #11 cryptographic token for
 authentication. Instead of using a dedicated hardware token, we'll create a software token using
-[SoftHSM2](https://github.com/softhsm/softHSMv2), generate a new key and certificate, and connect to
-the cloud.
+[SoftHSM2](https://github.com/softhsm/softHSMv2), provision a key and a certificate for it,
+and connect to the cloud.
 
 :::info
 
@@ -50,6 +50,13 @@ all cases, the goal is to:
 
 :::
 
+:::tip
+When some command from the guide fails, you can:
+- see more information about what %%te%% is doing using `--debug` flag, e.g. `tedge hsm list-tokens
+  --debug`
+- see softhsm2 error log in the journal with `journalctl -e`
+:::
+
 ### Step 1: Install and configure SoftHSM {#step-1}
 
 Install SoftHSM2 and configure %%te%% to use it. It will provide the PKCS #11 library we will be
@@ -58,11 +65,14 @@ using and tokens we can initialize.
 ```sh
 sudo apt-get install -y softhsm2 # install softhsm
 
-# add tedge to softhsm group so it can create and access tokens and keys
+# add tedge and your user to softhsm group they can create and access tokens and keys
 sudo usermod -a -G softhsm tedge
 sudo usermod -a -G softhsm $(id -un)
 
-# configure %%te%% to use softhsm
+# log out and back in to apply changes in groups or run below to apply them to your user immediately
+newgrp softhsm
+
+# configure tedge to use softhsm
 tedge config set device.cryptoki.mode module
 tedge config set device.cryptoki.module_path /lib/softhsm/libsofthsm2.so
 
@@ -93,43 +103,32 @@ If you see the SoftHSM uninitialized token, proceed to step 2. If the token isn'
 For more details on SoftHSM configuration, see [SoftHSM
 README](https://github.com/softhsm/softHSMv2?tab=readme-ov-file#configure-1).
 
-### Step 2: Initialize the token
+### Step 2: Provision a key and a certificate {#step-2}
 
-Initialize the SoftHSM token. SO PIN and user PIN will be initialized to the value from
-`device.cryptoki.pin`:
-<!-- FEATURE: should we add an option to prompt for pin in `tedge hsm init`? -->
+In this step, the device gets a private key and a certificate for it:
 
-:::tip
-When providing PKCS #11 URI arguments, be sure to enclose them with `""`, so unescaped `;` won't
-cause the shell to split the command.
-:::
+1. The token is initialized and a new keypair is generated on it.
+    The private key never leaves the HSM.
+2. %%te%% is configured to use the new key.
+3. A certificate signing request (CSR) for the key is sent to the CA, which returns the signed certificate.
 
-```sh
-tedge hsm init "pkcs11:model=SoftHSM%20v2;slot-id=0"
-```
-
-```text title="Output"
-A PKCS #11 token is initialized and ready to use.
-You can now create a keypair on it, e.g. `tedge hsm create-key "pkcs11:model=SoftHSM%20v2;manufacturer=SoftHSM%20project;serial=61487a3e6d6e7b1f;token=tedge"`.
-pkcs11:model=SoftHSM%20v2;manufacturer=SoftHSM%20project;serial=61487a3e6d6e7b1f;token=tedge
-```
-<!-- TODO: printing token URI below the user-directed message with no context can be a bit misleading
-This is a URI of the token, so the top line should say something like:
-Initialized token: pkcs11:model=SoftHSM%20v2;manufacturer=SoftHSM%20project;serial=61487a3e6d6e7b1f;token=tedge
-But #token-initialization section suggests using the command in scripts
-so actually we would have to check if the output is interactive -->
-
-For more information about initializing tokens, see the [Token Initialization](#token-initialization) section.
-
-### Step 3: Generate a new keypair
-
-Generate a new keypair on the token:
+When using Cumulocity cloud, all of these steps can be done using a single `tedge cert download c8y`
+command. [Register the device on your
+tenant](https://cumulocity.com/docs/device-management-application/registering-devices/)
+and run the following to provision the key on the token and download a signed certificate:
 
 ```sh
-tedge hsm create-key "pkcs11:model=SoftHSM%20v2;manufacturer=SoftHSM%20project;serial=61487a3e6d6e7b1f;token=tedge"
+tedge cert download c8y --device-id <YOUR-DEVICE-ID> --one-time-password <PASSWORD>
 ```
 
+The output shows the token being initialized, the keypair being created,
+and its URI being saved in the `c8y.device.key_uri` setting,
+before the certificate is downloaded:
+
 ```text title="Output"
+No private key was found on the PKCS #11 token; creating one automatically.
+No initialized token was found; attempting to initialize one automatically.
+Initialized a new token: pkcs11:model=SoftHSM%20v2;manufacturer=SoftHSM%20project;serial=61487a3e6d6e7b1f;token=tedge
 New keypair was successfully created.
 Key URI: pkcs11:model=SoftHSM%20v2;manufacturer=SoftHSM%20project;serial=61487a3e6d6e7b1f;token=tedge;id=%85%9A%E9%4E%37%B1%4E%65%89%71%52%A7%D4%CD%C3%55%54%DB%85%4B;object=tedge
 Public key:
@@ -139,27 +138,7 @@ BkcJ724hBP2nkUUWPeHWPQM=
 -----END PUBLIC KEY-----
 
 
-The `device.key_uri` configuration setting was updated with the newly created key's URI
-```
-<!-- TODO: similarly to token init, if create-key is supposed to be used in scripts, then it should detect if output is interactive to print user-directed messages -->
-<!-- FEATURE: should we prompt for confirmation before rewriting device.key_uri? What if somebody wants to
-create a new key but doesn't want to change the current one? -->
-<!-- FEATURE: maybe we could print some details about generated key, like type or size. Ideally there should be a single function for printing a key used in `list-keys` that could also be used here. -->
-
-For more details about generating new keys, see the [Key generation](#key-generation) section.
-
-### Step 4: Obtain a certificate
-
-Create a certificate using the new keypair. The simplest approach is to use the `tedge cert
-download` command, which will send a CSR to the configured CA and download the signed certificate.
-With Cumulocity, you use the Device Registration feature to register the device on your tenant and
-then download a certificate signed by the CA:
-
-```sh
-tedge cert download c8y --device-id hsm-device --one-time-password <PASSWORD>
-```
-
-```text title="Output"
+The `c8y.device.key_uri` configuration setting was updated with the newly created key's URI
 Register the device on thin-edge-io.eu-latest.cumulocity.com:
 
     device id:         test-hsm-device
@@ -182,13 +161,17 @@ Valid until:   Sat, 11 Dec 2027 14:44:03 +0000
 Serial number: 1797000243264 (0x1a2658fa840)
 Thumbprint:    6156E068FBE449877946528ABAB39F55BDFA5DAA
 ```
-<!-- FIXME: the upper part telling the user to "Open the following URL" doesn't make much sense with
+<!-- FEATURE: the upper part telling the user to "Open the following URL" doesn't make much sense with
 --one-time-password because thin-edge itself makes the request using the provided password -->
 
-<!-- TODO: provide instructions for this as well? -->
-Alternatively, you can upload a self-signed certificate.
+When the key can't be provisioned automatically, e.g. because there are multiple tokens to choose from
+or when you want to set up the token and the key yourself instead,
+for example to choose the token, the labels or the key type,
+see [Alternative: initialize the token and create the key manually](#manual-key-setup).
 
-### Step 5: Reconnect
+If the token already holds the key selected by `key_uri`, the command uses that key.
+
+### Step 3: Reconnect
 
 1. Enable the built-in bridge. PKCS #11 doesn't work when using mosquitto as a bridge.
     ```sh
@@ -226,6 +209,69 @@ Alternatively, you can upload a self-signed certificate.
 
     `cryptoki: socket (key: pkcs11:...` in the connection summary confirms that we connected using
     the key from our token.
+
+### Alternative: initialize the token and create the key manually {#manual-key-setup}
+
+Instead of letting `tedge cert download c8y` set up the token,
+you can initialize the token and generate the keypair yourself.
+Do this when you want to choose the token, the token or key labels, or the key type and size,
+or when `tedge cert download c8y` can't create a key automatically.
+Run these steps after [step 1](#step-1) and before [step 2](#step-2).
+
+1. Initialize the SoftHSM token.
+    SO PIN and user PIN will be initialized to the value from `device.cryptoki.pin`:
+    <!-- FEATURE: should we add an option to prompt for pin in `tedge hsm init`? -->
+
+    :::tip
+    When providing PKCS #11 URI arguments, be sure to enclose them with `""`, so unescaped `;` won't
+    cause the shell to split the command.
+    :::
+
+    ```sh
+    tedge hsm init "pkcs11:model=SoftHSM%20v2;slot-id=0"
+    ```
+
+    ```text title="Output"
+    A PKCS #11 token is initialized and ready to use.
+    You can now create a keypair on it, e.g. `tedge hsm create-key "pkcs11:model=SoftHSM%20v2;manufacturer=SoftHSM%20project;serial=61487a3e6d6e7b1f;token=tedge"`.
+    pkcs11:model=SoftHSM%20v2;manufacturer=SoftHSM%20project;serial=61487a3e6d6e7b1f;token=tedge
+    ```
+    <!-- TODO: printing token URI below the user-directed message with no context can be a bit misleading
+    This is a URI of the token, so the top line should say something like:
+    Initialized token: pkcs11:model=SoftHSM%20v2;manufacturer=SoftHSM%20project;serial=61487a3e6d6e7b1f;token=tedge
+    But #token-initialization section suggests using the command in scripts
+    so actually we would have to check if the output is interactive -->
+
+    For more information about initializing tokens, see the [Token Initialization](#token-initialization) section.
+
+2. Generate a new keypair on the token:
+
+    ```sh
+    tedge hsm create-key "pkcs11:model=SoftHSM%20v2;manufacturer=SoftHSM%20project;serial=61487a3e6d6e7b1f;token=tedge"
+    ```
+
+    ```text title="Output"
+    New keypair was successfully created.
+    Key URI: pkcs11:model=SoftHSM%20v2;manufacturer=SoftHSM%20project;serial=61487a3e6d6e7b1f;token=tedge;id=%85%9A%E9%4E%37%B1%4E%65%89%71%52%A7%D4%CD%C3%55%54%DB%85%4B;object=tedge
+    Public key:
+    -----BEGIN PUBLIC KEY-----
+    BDvCHVJIM4QzUdQD48vXXnpeVrACo//Z5BQqebD0XEb98QXJctgliAYHZQc5G0IR
+    BkcJ724hBP2nkUUWPeHWPQM=
+    -----END PUBLIC KEY-----
+
+
+    The `device.key_uri` configuration setting was updated with the newly created key's URI
+    ```
+    <!-- TODO: similarly to token init, if create-key is supposed to be used in scripts, then it should detect if output is interactive to print user-directed messages -->
+    <!-- FEATURE: should we prompt for confirmation before rewriting device.key_uri? What if somebody wants to
+    create a new key but doesn't want to change the current one? -->
+    <!-- FEATURE: maybe we could print some details about generated key, like type or size. Ideally there should be a single function for printing a key used in `list-keys` that could also be used here. -->
+
+    For more details about generating new keys, see the [Key generation](#key-generation) section.
+
+Then continue with [step 2](#step-2).
+Since the token now holds the key selected by `device.key_uri`,
+`tedge cert download c8y` uses it to sign the CSR and doesn't create another one.
 
 ## Configuration
 
@@ -536,15 +582,7 @@ self-signed certificate.
 
 `tedge cert download c8y` creates a key automatically (as if running `tedge hsm create-key`,
 including initializing the token if needed) when the PKCS #11 token verifiably holds no private key
-yet, so a fresh device with a single HSM can be provisioned with just:
-
-```sh
-tedge cert download c8y --device-id "$DEVICE_ID" --one-time-password "$PASSWORD"
-```
-
-The automatic key creation stays predictable by only handling the unambiguous case: if the HSM
-can't be inspected (e.g. due to a wrong PIN), if the token holds keys but none matches the
-configured `key_uri`, or if several tokens are available, the command fails and lists the options
-instead of guessing.
+yet.
+See [step 2 of the setup guide](#step-2) for when it does so and when it fails instead.
 
 :::
