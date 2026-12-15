@@ -67,9 +67,12 @@ fn generate_schema_test(config: &Configuration, model: &Model) -> TokenStream {
     quote! {
         #[test]
         fn defaults_and_examples_are_valid() {
-            if let Err(problems) =
-                tedge::check_schema::<#reader_ident>(::std::path::Path::new("/etc/tedge"))
-            {
+            // An empty config directory, so files on the host running the
+            // test (such as a device certificate in /etc/tedge) can't change
+            // the result
+            let config_dir = tedge::__private::tempfile::tempdir()
+                .expect("a temporary directory can be created");
+            if let Err(problems) = tedge::check_schema::<#reader_ident>(config_dir.path()) {
                 panic!("{problems}");
             }
         }

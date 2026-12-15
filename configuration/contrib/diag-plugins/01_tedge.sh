@@ -66,7 +66,7 @@ collect() {
 
     # Copy mappers directory
     if [ -d "$TEDGE_CONFIG_DIR/mappers" ]; then
-        cp -r "$TEDGE_CONFIG_DIR/mappers" "$OUTPUT_DIR/mappers"
+        cp -R "$TEDGE_CONFIG_DIR/mappers" "$OUTPUT_DIR/mappers"
     fi
 
     # tedge config list

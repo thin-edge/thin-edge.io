@@ -71,6 +71,20 @@ Run control command on nested child device
     Should Not Be Equal    ${pid_before}    ${pid_after}
     Execute Command    tedge mqtt pub --retain te/device/${NESTED_SN}/service/sleeper/cmd/control/nested-service-1 ''
 
+A child device agent ignores a command addressed to an unknown entity
+    # The agent of a child device looks up the target of every command in the entity store of the main device,
+    # to run the commands of its own services
+    Set Device Context    ${CHILD_SN}
+    ${start_time}=    Get Unix Timestamp
+    Execute Command
+    ...    tedge mqtt pub te/device/unknown-${CHILD_SN}///cmd/user-command/unknown-1 '{"status":"init"}'
+    Wait Until Keyword Succeeds    10s    1s
+    ...    Agent Should Have Logged Since
+    ...    ${start_time}
+    ...    Ignoring the command addressed to device/unknown-${CHILD_SN}//: no such entity is registered
+    ${journal_log}=    Execute Command    journalctl -u tedge-agent --since "@${start_time}" --no-pager
+    Should Not Contain    ${journal_log}    Failed to read the registration data
+
 
 *** Keywords ***
 Custom Setup
@@ -103,6 +117,11 @@ Custom Setup
     Register Entity    device/${NESTED_SN}//    child-device    device/${CHILD_SN}//
     Set Device Context    ${NESTED_SN}
     Start Service    tedge-agent
+
+Agent Should Have Logged Since
+    [Arguments]    ${start_time}    ${expected}
+    ${journal_log}=    Execute Command    journalctl -u tedge-agent --since "@${start_time}" --no-pager
+    Should Contain    ${journal_log}    ${expected}
 
 Setup Child Device
     ${device_sn}=    Setup    skip_bootstrap=True

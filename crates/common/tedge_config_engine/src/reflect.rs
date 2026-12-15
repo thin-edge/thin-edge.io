@@ -56,7 +56,7 @@ pub enum ConfigError {
     NoRootConfig { key: String, root_key: String },
     #[error("'{key}' falls back to '{root_key}', which is not a key in the root config")]
     UnknownRootKey { key: String, root_key: String },
-    #[error("'{key}' uses a from_root default ('{root_key}'), which is not allowed in the root config itself")]
+    #[error("'{key}' falls back to the root config key '{root_key}', which is not allowed in the root config itself")]
     FromRootInRootConfig { key: String, root_key: String },
     #[error("Mapper directories mappers/{first} and mappers/{second} both use the environment variable prefix {prefix}; rename one of them")]
     EnvPrefixCollision {
@@ -66,6 +66,15 @@ pub enum ConfigError {
     },
     #[error("A config source is already mounted at prefix '{0}'")]
     DuplicatePrefix(String),
+    #[error("Not writing '{key}', as the {cloud} configuration is still in tedge.toml; run 'tedge config upgrade' to move it to mappers/{cloud}/mapper.toml first")]
+    CloudConfigInTedgeToml { key: String, cloud: String },
+    #[error("Changing '{key}' would delete these settings from {path}:\n{}\nRun the command again with --force to delete them", format_deleted(deleted))]
+    ChangeDeletesKeys {
+        key: String,
+        path: camino::Utf8PathBuf,
+        /// Each key the change would delete, with why it can't be kept
+        deleted: Vec<(String, String)>,
+    },
     #[error("Not writing {path}, as it has keys this schema doesn't know: {}", keys.join(", "))]
     UnknownKeysInFile {
         path: camino::Utf8PathBuf,
@@ -174,38 +183,40 @@ pub fn config_unset<T: for<'a> Facet<'a>>(dto: &mut T, key: &str) -> Result<(), 
     poke_dotted_key(dto, key, FieldAction::Unset)
 }
 
-/// Applies the registered `add` semantics for the field at `key`.
+/// Applies the registered `add` semantics for the field at `key`, starting
+/// from `current`, the value `key` reads as
 pub fn config_add<T: for<'a> Facet<'a>>(
     dto: &mut T,
     key: &str,
+    current: Option<&str>,
     value: &str,
     registry: &AppendRemoveRegistry,
 ) -> Result<(), ConfigError> {
     validate_key(T::SHAPE, key)?;
-    let current = config_get(dto, key)?;
     let vtable = registry
         .get_for_key(T::SHAPE, key)
         .unwrap_or_else(|| panic!("No AppendRemoveItem registered for field '{key}'"));
-    let result = (vtable.append_str)(current.as_deref(), value)?;
+    let result = (vtable.append_str)(current, value)?;
     match result {
         Some(v) => config_set(dto, key, &v),
         None => config_unset(dto, key),
     }
 }
 
-/// Applies the registered `remove` semantics for the field at `key`.
+/// Applies the registered `remove` semantics for the field at `key`, starting
+/// from `current`, the value `key` reads as
 pub fn config_remove<T: for<'a> Facet<'a>>(
     dto: &mut T,
     key: &str,
+    current: Option<&str>,
     value: &str,
     registry: &AppendRemoveRegistry,
 ) -> Result<(), ConfigError> {
     validate_key(T::SHAPE, key)?;
-    let current = config_get(dto, key)?;
     let vtable = registry
         .get_for_key(T::SHAPE, key)
         .unwrap_or_else(|| panic!("No AppendRemoveItem registered for field '{key}'"));
-    let result = (vtable.remove_str)(current.as_deref(), value)?;
+    let result = (vtable.remove_str)(current, value)?;
     match result {
         Some(v) => config_set(dto, key, &v),
         None => config_unset(dto, key),
@@ -240,6 +251,30 @@ pub fn list_keys(shape: &'static Shape, prefix: &str) -> Vec<String> {
         .into_iter()
         .map(|e| e.key)
         .collect()
+}
+
+/// Lists the old names a config file may still use for keys, as dotted keys
+///
+/// These are fields renamed within their group, which keep their old name as
+/// a facet `alias` so files written before the rename still read.
+pub fn list_file_aliases(shape: &'static Shape, prefix: &str) -> Vec<String> {
+    let Some(fields) = get_struct_fields(shape) else {
+        return Vec::new();
+    };
+    let mut aliases = Vec::new();
+    for field in fields {
+        let inner_shape = match field.shape().def {
+            Def::Option(opt_def) => opt_def.t,
+            _ => field.shape(),
+        };
+        if is_config_group(inner_shape) {
+            let group_key = dotted_key(prefix, field_key_name(field));
+            aliases.extend(list_file_aliases(inner_shape, &group_key));
+        } else if let Some(alias) = field.alias {
+            aliases.push(dotted_key(prefix, alias));
+        }
+    }
+    aliases
 }
 
 /// Lists config keys with their help text and example values.
@@ -312,6 +347,14 @@ pub(crate) fn format_cycle(cycle: &[String]) -> String {
     let tail = cycle[cycle.len() - 3..].join(SEPARATOR);
     let elided = cycle.len() - 7;
     format!("{head}{SEPARATOR}... ({elided} more){SEPARATOR}{tail}")
+}
+
+fn format_deleted(deleted: &[(String, String)]) -> String {
+    let lines: Vec<_> = deleted
+        .iter()
+        .map(|(key, reason)| format!("  {key}: {reason}"))
+        .collect();
+    lines.join("\n")
 }
 
 fn format_known(known: &[String]) -> String {

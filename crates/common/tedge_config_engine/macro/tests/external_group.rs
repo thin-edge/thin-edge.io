@@ -32,6 +32,14 @@ mod schemas {
             #[tedge_config(default(from_key = "cert_path"))]
             key_path: String,
 
+            /// Name shown for the device: the uppercased name, else the root
+            /// certificate path
+            #[tedge_config(default(
+                from_key_via(key = "name", function = "shouted"),
+                from_root = "device.cert_path",
+            ))]
+            display_name: String,
+
             /// Negotiated port; reported but not settable
             #[tedge_config(readonly, default(value = "1738"))]
             port: u16,
@@ -89,6 +97,7 @@ mod key_space {
             keys,
             vec![
                 "device.cert_path",
+                "device.display_name",
                 "device.id",
                 "device.key_path",
                 "device.name",
@@ -165,10 +174,25 @@ mod defaults {
     }
 
     #[test]
+    fn a_shared_group_tries_each_default_source_in_order() {
+        let mgr = manager();
+        let mut dto = schemas::MapperConfigDto::default();
+        let resolve = |_: &str, _| Ok(Some("/root/cert.pem".to_owned()));
+        let read = |dto: &schemas::MapperConfigDto| {
+            mgr.read_with_root(dto, "device.display_name", Some(&resolve))
+                .unwrap()
+        };
+
+        assert_eq!(read(&dto), Some("/root/cert.pem".into()));
+        mgr.set(&mut dto, "device.name", "my-device").unwrap();
+        assert_eq!(read(&dto), Some("MY-DEVICE".into()));
+    }
+
+    #[test]
     fn external_group_from_root_is_not_remapped() {
         let mgr = manager();
         let dto = schemas::MapperConfigDto::default();
-        let resolve = |key: &str| {
+        let resolve = |key: &str, _| {
             assert_eq!(key, "device.cert_path");
             Ok(Some("/root/cert.pem".into()))
         };
@@ -188,7 +212,7 @@ mod readers {
         let mgr = manager();
         let mut dto = schemas::MapperConfigDto::default();
         mgr.set(&mut dto, "device.name", "my-device").unwrap();
-        let resolve = |_: &str| Ok(Some("/root/cert.pem".to_owned()));
+        let resolve = |_: &str, _| Ok(Some("/root/cert.pem".to_owned()));
         let config: schemas::MapperConfig =
             mgr.build_reader(&dto, Some(&resolve), "", None).unwrap();
         assert_eq!(config.device.id.or_none(), Some(&"MY-DEVICE".to_string()));

@@ -69,6 +69,7 @@ use std::net::Ipv4Addr;
 use std::num::NonZeroU16;
 use std::path::PathBuf;
 use std::sync::Arc;
+use tedge_api::control::DEFAULT_SERVICE_TYPE;
 use tedge_api::http_url::EntityStoreUrls;
 use tedge_api::http_url::FileTransferUrls;
 use tedge_api::http_url::Protocol;
@@ -1116,6 +1117,11 @@ define_tedge_config! {
         #[doku(as = "String")]
         device_topic_id: EntityTopicId,
 
+        /// MQTT input queue size
+        #[tedge_config(default(value = 1024u32))]
+        #[tedge_config(example = "1024")]
+        queue_size: u32,
+
         bind: {
             #[tedge_config(example = "true", default(value = true))]
             /// Creates a mosquitto bridge configuration file with recommended listener settings
@@ -1915,6 +1921,17 @@ where
     type Output = Out;
     fn call(self, data: &T, location: &TEdgeConfigLocation) -> Self::Output {
         (self)(data, location)
+    }
+}
+
+impl TEdgeConfigReaderService {
+    /// Returns the `service.type` value, or `service` when it is empty.
+    pub fn type_or_default(&self) -> &str {
+        if self.ty.is_empty() {
+            DEFAULT_SERVICE_TYPE
+        } else {
+            &self.ty
+        }
     }
 }
 

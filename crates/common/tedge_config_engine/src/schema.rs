@@ -38,28 +38,40 @@ pub trait ConfigSchema {
 /// Remaps a mounted schema's defaults into the mounting schema's key space.
 ///
 /// Prefixes each field key and every same-schema source key (`from_key`,
-/// `from_optional_key`, `from_key_via`). `from_root` keys name keys of the
-/// root config, not the mounted schema, so they are left untouched.
+/// `from_optional_key`, `from_key_via`). `from_root` and `from_root_explicit`
+/// keys name keys of the root config, not the mounted schema, so they are left
+/// untouched.
 pub fn prefix_defaults(prefix: &str, defaults: Vec<FieldDefault>) -> Vec<FieldDefault> {
     defaults
         .into_iter()
         .map(|d| FieldDefault {
             key: prefix_key(prefix, d.key),
-            spec: match d.spec {
-                DefaultSpec::FromKey(source) => DefaultSpec::FromKey(prefix_key(prefix, source)),
-                DefaultSpec::FromOptionalKey(source) => {
-                    DefaultSpec::FromOptionalKey(prefix_key(prefix, source))
-                }
-                DefaultSpec::FromKeyVia { key, function } => DefaultSpec::FromKeyVia {
-                    key: prefix_key(prefix, key),
-                    function,
-                },
-                spec @ (DefaultSpec::Value(_)
-                | DefaultSpec::Function(_)
-                | DefaultSpec::FromRoot(_)) => spec,
-            },
+            spec: prefix_spec(prefix, d.spec),
         })
         .collect()
+}
+
+fn prefix_spec(prefix: &str, spec: DefaultSpec) -> DefaultSpec {
+    match spec {
+        DefaultSpec::FromKey(source) => DefaultSpec::FromKey(prefix_key(prefix, source)),
+        DefaultSpec::FromOptionalKey(source) => {
+            DefaultSpec::FromOptionalKey(prefix_key(prefix, source))
+        }
+        DefaultSpec::FromKeyVia { key, function } => DefaultSpec::FromKeyVia {
+            key: prefix_key(prefix, key),
+            function,
+        },
+        DefaultSpec::FirstOf(sources) => DefaultSpec::FirstOf(
+            sources
+                .into_iter()
+                .map(|source| prefix_spec(prefix, source))
+                .collect(),
+        ),
+        spec @ (DefaultSpec::Value(_)
+        | DefaultSpec::Function(_)
+        | DefaultSpec::FromRoot(_)
+        | DefaultSpec::FromRootExplicit(_)) => spec,
+    }
 }
 
 fn prefix_key(prefix: &str, key: Cow<'static, str>) -> Cow<'static, str> {

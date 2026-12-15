@@ -191,6 +191,16 @@ impl<E> From<Fancy<E>> for MaybeFancy<E> {
 }
 
 impl<E> Fancy<E> {
+    /// Wraps an error that the caller has printed in its own format
+    ///
+    /// `main` then exits with code 1 without printing the error again. Use this
+    /// when the command prints more than an error line, such as a hint. Other
+    /// conversions print the error themselves, through `Fancy::log`.
+    #[cfg(feature = "mapper-config")]
+    pub(crate) fn printed_by_caller(err: E) -> Self {
+        Fancy { err, _secret: () }
+    }
+
     pub fn convert<F: From<E>>(self) -> Fancy<F> {
         Fancy {
             err: self.err.into(),

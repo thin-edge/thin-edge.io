@@ -459,7 +459,13 @@ def flake_finder(
 
 @task(
     aliases=["tests"],
-    help=test_common_help,
+    help={
+        **test_common_help,
+        "rerun_failed_suites": (
+            "Run the suites with failed tests a second time, on new devices, "
+            "and merge the results"
+        ),
+    },
 )
 def test(
     c,
@@ -472,6 +478,7 @@ def test(
     include="",
     exclude="test:on_demand OR theme:benchmarks",
     slow=False,
+    rerun_failed_suites=False,
 ):
     """Run tests
 
@@ -488,6 +495,9 @@ def test(
 
         invoke test --include "theme:troubleshooting AND theme:c8y" --processes 10
         # Run tests which includes specific tags
+
+        invoke test --rerun-failed-suites
+        # Give the suites with failed tests a second chance on new devices
     """
     processes = int(processes or 10)
 
@@ -604,4 +614,79 @@ def test(
     command.append("tests")
 
     log.info(" ".join(command))
-    c.run(" ".join(command))
+    result = c.run(" ".join(command), warn=True)
+    if result.failed and rerun_failed_suites:
+        result = rerun_suites_with_failed_tests(c, command, Path(outputdir)) or result
+    if result.failed:
+        raise invoke.exceptions.UnexpectedExit(result)
+
+
+# Above this, the failures are not caused by the test environment: running the
+# suites again would only double the time taken to report them
+MAX_FAILED_TESTS_TO_RERUN = 50
+
+
+def failed_tests(output_xml: Path) -> dict:
+    """Failed tests of a robot output file, with the suite of each"""
+    from robot.api import ExecutionResult, ResultVisitor
+
+    class FailedTests(ResultVisitor):
+        def __init__(self):
+            self.suites = {}
+
+        def visit_test(self, test):
+            if test.failed:
+                self.suites[test.full_name] = test.parent.full_name
+
+    visitor = FailedTests()
+    ExecutionResult(str(output_xml)).visit(visitor)
+    return visitor.suites
+
+
+def rerun_suites_with_failed_tests(c, command: list, outputdir: Path):
+    """Run the suites with failed tests a second time and merge the results
+
+    A suite that failed because its setup could not reach the cloud fails all
+    its tests, and the retry of single tests reuses the same broken device.
+    A second run of the whole suite starts from a new device.
+
+    The reports of the first run are kept in first-run.xml and of the second
+    run in the rerun directory. Returns None when nothing has been run again.
+    """
+    output = outputdir / "output.xml"
+    if not output.exists():
+        return None
+
+    failed = failed_tests(output)
+    if not failed or len(failed) > MAX_FAILED_TESTS_TO_RERUN:
+        log.info("Not running the failed suites again: %d tests failed", len(failed))
+        return None
+
+    first_run = output.rename(outputdir / "first-run.xml")
+    rerun_dir = outputdir / "rerun"
+    rerun = list(command)
+    rerun[rerun.index("--outputdir") + 1] = str(rerun_dir)
+    # The suites are named one by one: with --rerunfailedsuites, pabot runs
+    # the failed suites in addition to all the suites of the first run
+    if "--suite" in rerun:
+        suite_filter = rerun.index("--suite")
+        del rerun[suite_filter : suite_filter + 2]
+    for suite in sorted(set(failed.values())):
+        rerun[-1:-1] = ["--suite", shlex.quote(suite)]
+    log.info(" ".join(rerun))
+    c.run(" ".join(rerun), warn=True)
+
+    if not (rerun_dir / "output.xml").exists():
+        first_run.rename(output)
+        return None
+
+    result = c.run(
+        f"{sys.executable} -m robot.rebot --merge --outputdir {outputdir} "
+        f"--output output.xml {first_run} {rerun_dir / 'output.xml'}",
+        warn=True,
+    )
+    passed_on_rerun = sorted(set(failed) - set(failed_tests(output)))
+    print(f"\n{len(passed_on_rerun)} of {len(failed)} failed tests passed on rerun:")
+    for name in passed_on_rerun:
+        print(f"  {name}")
+    return result

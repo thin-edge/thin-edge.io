@@ -174,6 +174,9 @@ next to `result` and, for a failure, `reason`.
 A customised `shell_execute.toml` can use this flag to handle such a result differently,
 e.g. using the `on_success` or `on_exit.1` handlers of the `collect` step,
 into which the whole output is merged.
+A `collect` step run with `--keep` leaves the files storing the outcome in place:
+any route out of it must go through a step running `tedge-shell-plugin remove --cmd-id ${.topic.cmd_id}`,
+as the built-in workflow does.
 
 :::note
 The `shell_execute` workflow runs the command as a
@@ -181,7 +184,45 @@ The `shell_execute` workflow runs the command as a
 moving to a `collect` state before the command is started.
 This state is persisted, so the agent resumes the operation where it was left,
 and waits for the command to complete before reporting its outcome.
+
+When the agent stops, e.g. on a reboot started by the command,
+the `collect` script is stopped too.
+Its `on_kill = "collect"` handler runs it again rather than failing the operation,
+so the outcome of the command is reported once the agent resumes.
+The script is run with `--keep`,
+so the files storing the outcome are kept until the outcome has been recorded,
+and are then removed by the `tedge-shell-plugin remove` script of the next step.
+A customised `shell_execute.toml` copied from an earlier version of the built-in workflow
+needs these changes to its `collect` state and the states that follow it.
+A stuck `collect` script is therefore not aborted by killing it: kill the command instead.
+A `collect` script that keeps getting killed, e.g. by the out-of-memory killer,
+is run again each time, with no delay and no limit.
 :::
+
+To abort a command which does not complete, kill the processes of the command.
+They are in a process group of their own,
+led by the shell started by `tedge-shell-plugin execute`.
+Run the following on the device, e.g. over SSH:
+a `c8y_Command` operation sent meanwhile is only started once the stuck command has completed.
+
+The running commands are listed with their identifier and command line by:
+
+```sh
+pgrep -af '[t]edge-shell-plugin execute'
+```
+
+The process group of a command is killed by giving its identifier, here `c8y-mapper-1234`.
+The `[t]` keeps `pgrep` from matching a shell running this very command line,
+and the space after the identifier from matching a longer one, such as `c8y-mapper-12345`:
+
+```sh
+pkill -TERM -g "$(pgrep -P "$(pgrep -f '[t]edge-shell-plugin execute --cmd-id c8y-mapper-1234 ')")"
+```
+
+The operation is then reported as failed, with the output printed so far,
+e.g. `Command returned exit code 143: <output>`.
+A process which moved to a session of its own, e.g. with `setsid`, is not part of this group
+and has to be killed separately.
 
 ## Security considerations
 

@@ -1196,15 +1196,15 @@ impl CryptokiSession<'_> {
                 let Attribute::Modulus(modulus) = attrs.next().context("Not modulus")? else {
                     anyhow::bail!("No modulus");
                 };
-                let modulus = rsa::BigUint::from_bytes_be(&modulus);
+                let modulus = rsa::BoxedUint::from_be_slice_vartime(&modulus);
 
                 let Attribute::PublicExponent(exponent) = attrs.next().context("Not modulus")?
                 else {
                     anyhow::bail!("No public exponent");
                 };
-                let exponent = rsa::BigUint::from_bytes_be(&exponent);
+                let exponent = rsa::BoxedUint::from_be_slice_vartime(&exponent);
 
-                let pubkey = rsa::RsaPublicKey::new(modulus, exponent)
+                let pubkey = rsa::PublicKey::new(modulus, exponent)
                     .context("Failed to construct RSA pubkey from components")?;
 
                 pubkey

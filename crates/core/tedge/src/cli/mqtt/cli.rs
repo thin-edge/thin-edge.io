@@ -58,6 +58,9 @@ pub enum TEdgeMqttCli {
         /// Avoid printing the message topics on the console
         #[clap(long = "no-topic")]
         hide_topic: bool,
+        /// Print received messages QoS
+        #[clap(long = "show-qos")]
+        show_qos: bool,
         /// Encode the received payloads
         #[clap(long)]
         base64: bool,
@@ -116,6 +119,7 @@ impl BuildCommand for TEdgeMqttCli {
                     topic,
                     qos,
                     hide_topic,
+                    show_qos,
                     base64,
                     duration,
                     count,
@@ -124,9 +128,11 @@ impl BuildCommand for TEdgeMqttCli {
                 } => MqttSubscribeCommand {
                     host: config.mqtt.client.host.clone(),
                     port: config.mqtt.client.port.into(),
+                    queue_size: config.mqtt.queue_size,
                     topic,
                     qos,
                     hide_topic,
+                    show_qos,
                     base64,
                     client_id: format!("{}-{}", SUB_CLIENT_PREFIX, std::process::id()),
                     auth_config,

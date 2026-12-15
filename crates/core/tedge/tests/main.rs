@@ -802,10 +802,59 @@ mod mapper_config_tests {
         ])?
         .assert()
         .success()
-        .stdout(predicate::str::contains(
-            "/etc/tedge/device-certs/tedge-certificate.pem",
-        ));
+        .stdout(predicate::str::contains(format!(
+            "{config_dir}/device-certs/tedge-certificate.pem"
+        )));
 
+        Ok(())
+    }
+
+    #[test]
+    fn tedge_config_list_leaves_out_a_device_id_without_a_certificate(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let temp_dir = tempfile::tempdir()?;
+        setup_mapper(&temp_dir, "c8y", "");
+
+        let output = config(&temp_dir, &["list"])?.assert().success();
+
+        let stdout = String::from_utf8(output.get_output().stdout.clone())?;
+        for key in ["device.id", "mappers.c8y.device.id"] {
+            assert!(
+                !stdout
+                    .lines()
+                    .any(|line| line.starts_with(&format!("{key}="))),
+                "{key} should be left out: {stdout}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn cloud_type_change_that_deletes_keys_needs_force() -> Result<(), Box<dyn std::error::Error>> {
+        let temp_dir = tempfile::tempdir()?;
+        let config_dir = temp_dir.path().to_str().unwrap();
+        setup_mapper(&temp_dir, "tb", "[bridge]\nclean_session = true\n");
+        let set_cloud_type = |force: &[&str]| {
+            let mut args = vec![
+                "--config-dir",
+                config_dir,
+                "config",
+                "set",
+                "mappers.tb.cloud_type",
+                "c8y",
+            ];
+            args.extend(force);
+            tedge_command(args)
+        };
+
+        set_cloud_type(&[])?
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("mappers.tb.bridge.clean_session"));
+        set_cloud_type(&["--force"])?.assert().success();
+
+        let file = std::fs::read_to_string(temp_dir.path().join("mappers/tb/mapper.toml"))?;
+        assert_eq!(file, "cloud_type = \"c8y\"\n");
         Ok(())
     }
 
@@ -1010,6 +1059,276 @@ mod mapper_config_tests {
         ));
 
         Ok(())
+    }
+
+    /// Keys of each type the c8y schema uses, with a value that isn't the default
+    const C8Y_VALUES: &[(&str, &str)] = &[
+        ("url", "example.cumulocity.com"),
+        ("auth_method", "basic"),
+        ("root_cert_path", "/etc/tedge/c8y-root.pem"),
+        ("smartrest.templates", "a,b"),
+        ("enable.log_upload", "false"),
+        ("mapper.mqtt.max_payload_size", "1024"),
+        ("proxy.bind.address", "0.0.0.0"),
+        ("bridge.include.local_cleansession", "true"),
+        ("bridge.keepalive_interval", "2m"),
+        ("software_management.api", "advanced"),
+        ("operations.auto_log_upload", "always"),
+        ("http", "http.example.cumulocity.com:1234"),
+        ("device.key_path", "/etc/tedge/c8y-key.pem"),
+    ];
+
+    /// Keys of each type the az and aws schemas use, with a value that isn't
+    /// the default
+    const AZ_AND_AWS_VALUES: &[(&str, &str)] = &[
+        ("url", "example.com"),
+        ("root_cert_path", "/etc/tedge/cloud-root.pem"),
+        ("mapper.timestamp", "false"),
+        ("mapper.timestamp_format", "rfc-3339"),
+        ("mapper.mqtt.max_payload_size", "1024"),
+        ("bridge.topic_prefix", "other"),
+        ("bridge.keepalive_interval", "2m"),
+        ("topics", "a/b,c/d"),
+        ("device.key_path", "/etc/tedge/cloud-key.pem"),
+    ];
+
+    fn cloud_values(cloud: &str) -> &'static [(&'static str, &'static str)] {
+        match cloud {
+            "c8y" => C8Y_VALUES,
+            _ => AZ_AND_AWS_VALUES,
+        }
+    }
+
+    #[rstest::rstest]
+    fn a_value_written_through_one_engine_reads_the_same_through_the_other(
+        #[values("c8y", "az", "aws")] cloud: &str,
+        #[values(false, true)] write_through_mappers: bool,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let temp_dir = tempfile::tempdir()?;
+        setup_mapper(&temp_dir, cloud, "");
+        let (legacy, mappers) = (format!("{cloud}."), format!("mappers.{cloud}."));
+        let (write_prefix, read_prefix) = match write_through_mappers {
+            true => (mappers, legacy),
+            false => (legacy, mappers),
+        };
+
+        for (key, value) in cloud_values(cloud) {
+            set(&temp_dir, &format!("{write_prefix}{key}"), value)?;
+            assert_eq!(
+                get(&temp_dir, &format!("{read_prefix}{key}"))?,
+                get(&temp_dir, &format!("{write_prefix}{key}"))?,
+                "{key} written through {write_prefix} reads differently through {read_prefix}"
+            );
+        }
+        Ok(())
+    }
+
+    #[rstest::rstest]
+    fn a_value_from_an_env_variable_reads_the_same_through_both_engines(
+        #[values("c8y", "az", "aws")] cloud: &str,
+        #[values(None, Some("prod"))] profile: Option<&str>,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let temp_dir = tempfile::tempdir()?;
+        let upper = cloud.to_uppercase();
+        let (mapper, env_prefix, legacy_args, mappers_prefix) = match profile {
+            None => (
+                cloud.to_owned(),
+                format!("TEDGE_{upper}_"),
+                vec![],
+                format!("mappers.{cloud}."),
+            ),
+            Some(profile) => (
+                format!("{cloud}.{profile}"),
+                format!("TEDGE_{upper}_PROFILES_{}_", profile.to_uppercase()),
+                vec!["--profile", profile],
+                format!("mappers.{cloud}.profiles.{profile}."),
+            ),
+        };
+        setup_mapper(&temp_dir, &mapper, "");
+
+        for (key, value) in cloud_values(cloud) {
+            let env = (
+                format!("{env_prefix}{}", key.replace('.', "_").to_uppercase()),
+                *value,
+            );
+            let legacy = config(
+                &temp_dir,
+                &[&["get", &format!("{cloud}.{key}")], legacy_args.as_slice()].concat(),
+            )?
+            .env(&env.0, env.1)
+            .assert()
+            .success();
+            let mappers = config(&temp_dir, &["get", &format!("{mappers_prefix}{key}")])?
+                .env(&env.0, env.1)
+                .assert()
+                .success();
+            assert_eq!(
+                String::from_utf8_lossy(&mappers.get_output().stdout),
+                String::from_utf8_lossy(&legacy.get_output().stdout),
+                "{key} from {}",
+                env.0
+            );
+        }
+        Ok(())
+    }
+
+    #[rstest::rstest]
+    fn adding_to_and_removing_from_a_defaulted_list_gives_the_same_list_through_both_engines(
+        #[values("c8y", "az", "aws")] cloud: &str,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let mut topics = Vec::new();
+        for prefix in [format!("{cloud}."), format!("mappers.{cloud}.")] {
+            let temp_dir = tempfile::tempdir()?;
+            setup_mapper(&temp_dir, cloud, "");
+            let key = format!("{prefix}topics");
+
+            config(&temp_dir, &["add", &key, "x/y"])?.assert().success();
+            config(&temp_dir, &["remove", &key, "te/+/+/+/+/status/health"])?
+                .assert()
+                .success();
+
+            topics.push((
+                get(&temp_dir, &format!("{cloud}.topics"))?,
+                get(&temp_dir, &format!("mappers.{cloud}.topics"))?,
+            ));
+        }
+        let (legacy_written, mappers_written) = (&topics[0], &topics[1]);
+        assert_eq!(
+            legacy_written.0, legacy_written.1,
+            "written through {cloud}."
+        );
+        assert_eq!(
+            mappers_written, legacy_written,
+            "written through mappers.{cloud}."
+        );
+        Ok(())
+    }
+
+    #[rstest::rstest]
+    fn both_engines_write_a_value_to_the_mapper_file_in_the_same_format(
+        #[values("c8y", "az", "aws")] cloud: &str,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        for (key, value) in cloud_values(cloud) {
+            let legacy = written_mapper_file(cloud, &format!("{cloud}.{key}"), value)?;
+            let facet = written_mapper_file(cloud, &format!("mappers.{cloud}.{key}"), value)?;
+            assert_eq!(facet, legacy, "files written for {key}");
+        }
+        Ok(())
+    }
+
+    #[rstest::rstest]
+    #[case::c8y("c8y", "bridge.include.local_cleansession", "true")]
+    #[case::az("az", "mapper.timestamp_format", "rfc-3339")]
+    #[case::aws("aws", "mapper.timestamp_format", "rfc-3339")]
+    fn unsetting_the_last_key_of_a_group_leaves_no_empty_group(
+        #[case] cloud: &str,
+        #[case] key: &str,
+        #[case] value: &str,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        for prefix in [format!("{cloud}."), format!("mappers.{cloud}.")] {
+            let temp_dir = tempfile::tempdir()?;
+            setup_mapper(&temp_dir, cloud, "url = \"example.com\"\n");
+            let key = format!("{prefix}{key}");
+
+            set(&temp_dir, &key, value)?;
+            unset(&temp_dir, &key)?;
+
+            assert_eq!(
+                mapper_file(&temp_dir, cloud)?,
+                toml::toml! { url = "example.com" },
+                "file after unsetting {key}"
+            );
+        }
+        Ok(())
+    }
+
+    #[rstest::rstest]
+    #[case::c8y("c8y", "smartrest.templates", "a,b", toml::Value::from(vec!["a", "b"]))]
+    #[case::az(
+        "az",
+        "mapper.timestamp_format",
+        "rfc-3339",
+        toml::Value::from("rfc-3339")
+    )]
+    #[case::aws(
+        "aws",
+        "mapper.timestamp_format",
+        "rfc-3339",
+        toml::Value::from("rfc-3339")
+    )]
+    fn a_write_through_one_engine_keeps_keys_written_through_the_other(
+        #[case] cloud: &str,
+        #[case] key: &str,
+        #[case] value: &str,
+        #[case] in_file: toml::Value,
+        #[values(false, true)] first_through_mappers: bool,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let temp_dir = tempfile::tempdir()?;
+        setup_mapper(&temp_dir, cloud, "");
+        let (legacy, mappers) = (format!("{cloud}."), format!("mappers.{cloud}."));
+        let (first, second) = match first_through_mappers {
+            true => (mappers, legacy),
+            false => (legacy, mappers),
+        };
+
+        set(&temp_dir, &format!("{first}{key}"), value)?;
+        set(&temp_dir, &format!("{second}url"), "example.com")?;
+
+        let file = mapper_file(&temp_dir, cloud)?;
+        assert_eq!(file["url"].as_str(), Some("example.com"));
+        let (group, name) = key.split_once('.').unwrap();
+        assert_eq!(file[group][name], in_file);
+        Ok(())
+    }
+
+    /// Writes one key to an empty `cloud` mapper and returns the file, without
+    /// the `cloud_type` tedge_config adds to every file it writes
+    fn written_mapper_file(
+        cloud: &str,
+        key: &str,
+        value: &str,
+    ) -> Result<toml::Table, Box<dyn std::error::Error>> {
+        let temp_dir = tempfile::tempdir()?;
+        setup_mapper(&temp_dir, cloud, "");
+        set(&temp_dir, key, value)?;
+        mapper_file(&temp_dir, cloud)
+    }
+
+    fn mapper_file(
+        temp_dir: &tempfile::TempDir,
+        cloud: &str,
+    ) -> Result<toml::Table, Box<dyn std::error::Error>> {
+        let path = temp_dir.path().join(format!("mappers/{cloud}/mapper.toml"));
+        let mut file: toml::Table = std::fs::read_to_string(path)?.parse()?;
+        file.remove("cloud_type");
+        Ok(file)
+    }
+
+    fn set(
+        temp_dir: &tempfile::TempDir,
+        key: &str,
+        value: &str,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        config(temp_dir, &["set", key, value])?.assert().success();
+        Ok(())
+    }
+
+    fn unset(temp_dir: &tempfile::TempDir, key: &str) -> Result<(), Box<dyn std::error::Error>> {
+        config(temp_dir, &["unset", key])?.assert().success();
+        Ok(())
+    }
+
+    fn get(temp_dir: &tempfile::TempDir, key: &str) -> Result<String, Box<dyn std::error::Error>> {
+        let output = config(temp_dir, &["get", key])?.assert().success();
+        Ok(String::from_utf8(output.get_output().stdout.clone())?)
+    }
+
+    fn config(
+        temp_dir: &tempfile::TempDir,
+        args: &[&str],
+    ) -> Result<assert_cmd::Command, Box<dyn std::error::Error>> {
+        let config_dir = temp_dir.path().to_str().unwrap();
+        tedge_command(["--config-dir", config_dir, "config"].iter().chain(args))
     }
 
     fn setup_mapper(temp_dir: &tempfile::TempDir, name: &str, toml_content: &str) {

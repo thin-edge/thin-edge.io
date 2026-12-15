@@ -36,7 +36,6 @@ impl C8yMapperBuilder {
         self.config
             .topics
             .patterns()
-            .iter()
             .filter(|topic| filter.accept_topic_name(topic))
             .cloned()
             .collect()

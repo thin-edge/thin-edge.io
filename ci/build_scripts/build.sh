@@ -307,7 +307,7 @@ install_clang_if_required() {
     # note: clang is required by bindgen
     if command -V ldconfig >/dev/null 2>&1; then
         # linux
-        if ! ldconfig -p 2>/dev/null | grep -q "libclang.*\.so"; then
+        if ! grep -q "libclang.*\.so" < <(ldconfig -p 2>/dev/null); then
             # shellcheck disable=SC2086
             ./mk/install-build-tools.sh $TOOLCHAIN --target="$BINARY_TARGET"
         fi

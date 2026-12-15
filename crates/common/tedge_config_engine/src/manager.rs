@@ -78,7 +78,7 @@ impl ConfigManager {
         self.read_with_root(dto, key, None)
     }
 
-    /// Returns the effective value for `key`, resolving `from_root` defaults
+    /// Returns the effective value for `key`, resolving root references
     /// through `root_resolver`.
     pub fn read_with_root<T: for<'a> Facet<'a>>(
         &self,
@@ -95,7 +95,18 @@ impl ConfigManager {
         dto: &T,
         key: &str,
     ) -> Result<Option<crate::defaults::ResolvedValue>, ConfigError> {
-        crate::defaults::config_resolve(dto, key, &self.defaults, None)
+        self.resolve_with_root(dto, key, None)
+    }
+
+    /// Returns the effective value for `key` along with where it came from,
+    /// resolving root references through `root_resolver`.
+    pub fn resolve_with_root<T: for<'a> Facet<'a>>(
+        &self,
+        dto: &T,
+        key: &str,
+        root_resolver: crate::defaults::RootResolver<'_>,
+    ) -> Result<Option<crate::defaults::ResolvedValue>, ConfigError> {
+        crate::defaults::config_resolve(dto, key, &self.defaults, root_resolver)
     }
 
     /// Sets `key` to `value` in the DTO (parses and validates).
@@ -120,7 +131,8 @@ impl ConfigManager {
         key: &str,
         value: &str,
     ) -> Result<(), ConfigError> {
-        config_add(dto, key, value, &self.append_remove)
+        let current = self.current_for_update(dto, key)?;
+        config_add(dto, key, current.as_deref(), value, &self.append_remove)
     }
 
     /// Removes `value` from a list-typed `key`.
@@ -130,7 +142,28 @@ impl ConfigManager {
         key: &str,
         value: &str,
     ) -> Result<(), ConfigError> {
-        config_remove(dto, key, value, &self.append_remove)
+        let current = self.current_for_update(dto, key)?;
+        config_remove(dto, key, current.as_deref(), value, &self.append_remove)
+    }
+
+    /// The value `add` and `remove` start from: the key's value, or else its
+    /// default, so adding to a list that only has its default keeps the
+    /// default items, as it does in tedge_config
+    ///
+    /// A default that can't be resolved here, such as one from the root
+    /// config, counts as unset. Only lists have defaults that add and remove
+    /// keep, and no list defaults from another key, so this changes nothing.
+    fn current_for_update<T: for<'a> Facet<'a>>(
+        &self,
+        dto: &T,
+        key: &str,
+    ) -> Result<Option<String>, ConfigError> {
+        match config_get(dto, key)? {
+            Some(value) => Ok(Some(value)),
+            None => {
+                Ok(config_get_with_defaults(dto, key, &self.defaults, None).unwrap_or_default())
+            }
+        }
     }
 
     /// Returns an error if `key` is marked read-only via `tedge::readonly`.
@@ -138,15 +171,15 @@ impl ConfigManager {
         check_read_only(self.dto_shape, key)
     }
 
-    /// Returns the `from_root` references declared by this schema.
+    /// Returns the root references declared by this schema.
     pub fn root_dependencies(&self) -> Vec<RootDependency> {
         self.defaults.root_dependencies()
     }
 
-    /// Rejects `from_root` references to keys the root config does not define.
+    /// Rejects root references to keys the root config does not define.
     ///
     /// Call this when the root config becomes available, so a misspelled
-    /// `from_root` key is reported as a schema error up front instead of
+    /// root key is reported as a schema error up front instead of
     /// reading as an unset value later.
     pub fn validate_root_dependencies(
         &self,

@@ -21,7 +21,7 @@ pub struct CollectdMapper;
 
 impl CollectdMapper {
     fn input_topics() -> TopicFilter {
-        TopicFilter::new_unchecked(COLLECTD_INPUT_TOPICS).with_qos(QoS::AtMostOnce)
+        TopicFilter::with_qos(COLLECTD_INPUT_TOPICS, QoS::AtMostOnce).unwrap()
     }
 
     fn output_topic() -> Topic {

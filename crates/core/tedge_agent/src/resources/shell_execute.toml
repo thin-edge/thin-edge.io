@@ -14,10 +14,33 @@ on_success = "run"
 background_script = "tedge-shell-plugin execute --cmd-id ${.topic.cmd_id} --command ${.payload.command}"
 on_exec = "collect"
 
+# When the agent stops, e.g. on a reboot started by the command, systemd kills the collect script too.
+# The collect script is then run again, rather than failing the command,
+# and reports the outcome of the command, or the result set with set-result if the command was interrupted.
+# The files storing this outcome are only removed once it has been recorded by the agent,
+# so a collect step run again by a stopping agent finds them.
 [collect]
-script = "tedge-shell-plugin collect --cmd-id ${.topic.cmd_id}"
+script = "tedge-shell-plugin collect --keep --cmd-id ${.topic.cmd_id}"
+on_success = "remove_job_after_success"
+on_error = "remove_job_after_failure"
+on_kill = "collect"
+
+# Removing the files cannot change the outcome of the command.
+# The exit codes are given as a range, as `on_error` alone would replace the reason of a failed command
+# with the exit code of the remove script. `on_error` is still used if the script cannot be launched.
+[remove_job_after_success]
+script = "tedge-shell-plugin remove --cmd-id ${.topic.cmd_id}"
 on_success = "successful"
+on_exit.1-255 = "successful"
+on_error = "successful"
+on_kill = "remove_job_after_success"
+
+[remove_job_after_failure]
+script = "tedge-shell-plugin remove --cmd-id ${.topic.cmd_id}"
+on_success = "failed"
+on_exit.1-255 = "failed"
 on_error = "failed"
+on_kill = "remove_job_after_failure"
 
 [successful]
 action = "cleanup"

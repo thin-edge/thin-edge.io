@@ -17,13 +17,19 @@ rumqttc = { workspace = true }
 rustls-pki-types = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }
-tokio = { workspace = true, features = ["rt", "time", "rt-multi-thread"] }
+tokio = { workspace = true, features = [
+    "rt",
+    "time",
+    "rt-multi-thread",
+    "sync",
+] }
 tracing = { workspace = true }
 zeroize = { workspace = true }
 
 [dev-dependencies]
 anyhow = { workspace = true }
 mqtt_tests = { workspace = true }
+rstest = { workspace = true }
 serde_json = { workspace = true }
 
 [lints]
