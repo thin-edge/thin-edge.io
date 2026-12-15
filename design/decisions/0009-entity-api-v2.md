@@ -16,7 +16,7 @@ not the state of the system.
 The agent validates every request against one rule set,
 and publishes every accepted change as a lifecycle event
 with a contiguous sequence number, on a channel it owns.
-Over HTTP it serves a snapshot and the changes since any sequence number.
+Over HTTP, one endpoint serves the full snapshot or the changes since any sequence number.
 
 Mappers no longer read retained entity topics, validate, or auto-register.
 They sync from the agent on every connect, follow the lifecycle events,
@@ -107,7 +107,7 @@ Auto-registration never sets `@id`. The mapper derives one.
 |---|---|---|---|---|
 | Client | Its requests: registration, twin, data | Nothing | Nothing | Waits for confirmation (recommended, not required) |
 | Agent | Entity truth: core metadata and the twin view | Every request, one rule set | Registrations and the lifecycle event sequence, fsync per write | Serves the entity snapshot via HTTP; publishes ordered lifecycle events |
-| Mapper | Cloud state: external ids, internal ids, confirmed cloud state | Cloud-specific rules, asynchronously | The last sequence applied to the cloud | Fetch entity snapshot on every connect; follows the lifecycle event channel; reconciles the cloud |
+| Mapper | Cloud state: external ids, internal ids, confirmed cloud state | Cloud-specific rules, asynchronously | The last sequence applied to the cloud | Fetches the entity snapshot on start and the changes since its last sequence on every reconnect; follows the lifecycle event channel; reconciles the cloud |
 
 The agent never writes to a retained entity topic,
 except to clear the topics of an entity it has deleted.
@@ -125,62 +125,178 @@ The broker plays three roles at once:
 The agent and the mapper both subscribe to the retained entity topics
 and validate the same messages independently.
 The agent persists what it accepts in `entity_store.jsonl`; the mapper persists nothing.
-This independent processing of messages from the broker,
+This independent processing of messages from the broker is reason behind
+most of the failures below.
 
 ### Failure catalogue
 
-IDs are stable and are meant to be referenced from tests.
-The letter names the category:
-fresh registration (R), entity updates (U), entity deletion (D), twin data (T),
-and persistence across restarts (P).
+The failures are grouped by root cause.
+Each failure has a short name that other sections link to.
+The link anchors are stable and can be referenced from tests.
 
-Twin failures that only show after a restart are filed under twin data,
-because their cause is the duplicated twin channel, not the restart.
-The persistence category holds the failures caused by relying on broker state
-that does not survive an outage.
+#### Agent and mapper validate entity registrations independently
 
-#### Fresh registration
+The agent and the mapper read the same retained entity registration messages,
+but decides whether to accept them or not, on their own.
+They do not reconcile later.
 
-| ID | What a user sees | Cause |
+The diagram shows the first failure in the table below.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant C as Client
+    participant B as Broker
+    participant A as Agent
+    participant M as Mapper
+    participant Y as Cumulocity
+    C->>B: te/device/child01// (a registration the agent refuses)
+    B->>A: registration
+    B->>M: registration
+    Note over A: refuses child01, the message stays retained on the broker
+    Note over M: validates on its own and accepts child01
+    M->>Y: creates child01
+    Note over A,Y: child01 exists in the cloud but not in the agent
+```
+
+Here are a few other variations of the same undelying issue:
+
+| Failure | Change from the diagram | What a user sees |
 |---|---|---|
-| R1 | A registration the agent refused stays on the broker and can be consumed by the mappers independently | No compensating publish by the agent; the broker and the agent never reconverge |
-| R2 | Registration accepts invalid metadata (e.g: service as parent) that update would refuse | Registration validates almost nothing; update validates everything |
-| R3 | An explicit registration the agent accepts is rejected by the mapper; the two diverge permanently | The mapper validates independently and may refuse an external id if there is conflict |
-| R4 | Registering a child before its parent succeeds over MQTT and fails over HTTP | Deliberate: each API behaves as its shape allows. Immediate feedback is available over HTTP but not MQTT  |
-| R5 | Data published right after a registration could be processed before it. This leads to premature auto-registration | No cross-topic ordering, no confirmation to wait on |
-| R6 | MO created with default `name` and `type` instead of user provided ones | MO creation (`s/us`) and MO data (`s/us/<xid>`) go on different topics, and Cumulocity guarantees no ordering across topics. Data that wins the race auto-creates a first-level child with defaults, and the later `101` is ignored because the child already exists |
-| R7 | A service that never started shows as `up` in the cloud | The mapper must supply a status in `102` message and and hardcodes `up` |
+| <a id="refused-registration-reaches-cloud"></a>**Refused registration reaches the cloud** | Shown in the diagram | A registration the agent refused is still created in the cloud by the mapper |
+| <a id="registration-skips-update-validation"></a>**Registration skips update validation** | At step 2, the agent accepts a service as the parent, which it refuses on update | Registration accepts invalid metadata that update would refuse |
+| <a id="mapper-refuses-what-agent-accepts"></a>**Mapper refuses what the agent accepts** | The agent accepts the registration, and at step 3 the mapper refuses it (e.g: a conflicting external id) | An entity the agent accepts never reaches the cloud; the agent and the mapper diverge permanently |
+| <a id="broken-registration-stays-on-broker"></a>**Broken registration stays on the broker** | At step 1, the client replaces the valid metadata of `child01` with a broken one | The agent rejects it, but never corrects it. The broker keeps the broken message forever. The mapper on restart receives and rejects the same and ends up without a `child01`, while the agent still holds the old `child01` |
 
-#### Entity updates
+#### The mapper rebuilds its state from the broker on every restart
 
-| ID | What a user sees | Cause |
+The mapper rebuilds its entity cache from the retained messages on the broker on every restart.
+Without any persistent state, it can't differentiate between new registrations and updates.
+So, it treats every retained message received on startup as a fresh registration.
+This leads to the mapper accepting an entity update rejected by the agent as a new entity.
+
+The broker is not a reliable message store either,
+as it only flushes retained messages to disk periodically or on graceful shutdowns.
+So an abrupt power off can lead to all unflushed messages to be lost.
+
+
+The diagram shows the first failure in the table below.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant C as Client
+    participant B as Broker
+    participant A as Agent
+    participant M as Mapper
+    C->>B: registration: te/device/child01// {"@type": "child-device"}
+    B->>A: registration
+    B->>M: registration
+    Note over A: stores child01 as child-device
+    Note over M: creates child01 in the cloud, keeps it in its in-memory entity cache
+    Note over A,M: agent and mapper stop
+    C->>B: te/device/child01// {"@type": "child-device", "@parent": "device/child0//"}
+    Note over B: replaces the retained registration
+    Note over A,M: agent and mapper restart
+    B->>A: te/device/child01// {"@type": "child-device", "@parent": "device/child0//"}
+    B->>M: te/device/child01// {"@type": "child-device", "@parent": "device/child0//"}
+    Note over A: moves child01 from main to child0
+    Note over M: has no record of the old child01, creates a new child01 under child0, while the old child01 also stays in the cloud
+```
+
+Here are a few other variations of the same undelying issue:
+
+| Failure | Change from the diagram | What a user sees |
 |---|---|---|
-| U1 | A working registration could be replaced by a broken one | The entity topic is writable by anyone and the agent never corrects a bad one that it rejects |
-| U2 | Re-publishing a registration to change the parent wipes the external id | MQTT update is a full replace, not a merge |
+| <a id="changes-missed-while-mapper-down"></a>**Changes missed while the mapper is down** | Shown in the diagram; a deletion at step 4 is also missed the same way | Entity updates or deletions made while the mapper was down are not applied to the cloud |
+| <a id="entities-lost-on-broker-restart"></a>**Entities lost on broker restart** | After step 3, the broker shuts down before it flushes the registration to disk, after the restart, the broker has nothing to replay and the mapper does not recongnise an entity that it accepted previously, rejecting all data from it | Entities registered in one session are missing after a broker restart; the mapper diverges from its own earlier state and from the agent |
+| <a id="deletion-lost-while-agent-down"></a>**Deletion lost while the agent is down** | Only the agent is down, step 4 is a deletion, and the broker restarts before the agent reconnects | The deletion is lost: it was queued in the agent's broker session, which the broker restart dropped. The mapper never deletes it from the cloud |
 
-#### Entity deletion
+#### A twin value has more than one source
 
-| ID | What a user sees | Cause |
+A twin value can come from the registration payload (inline),
+from the `twin/` topic, and from the `inventory.json` for the main device .
+The agent applies them in the order the broker replays them,
+and the broker does not guarantee any defines order across topics.
+This leads to indeterministic twin values based on which one wins.
+
+The diagram captures the scenario where the inline value in registration message
+and the twin topic are different:
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant C as Client
+    participant B as Broker
+    participant A as Agent
+    C->>B: registration: te/device/pump001// {"@type": "child-device", "name": "Pump 001"}
+    C->>A: publish: te/device/pump001///twin/name "Pump 1"
+    alt broker delivers the registration first
+        B->>A: te/device/pump001// {"name": "Pump 001", ...}
+        Note over A: name is "Pump 001"
+        B->>A: te/device/pump001///twin/name "Pump 1"
+        Note over A: name is updated to "Pump 1"
+    else broker delivers the twin topic first
+        B->>A: te/device/pump001///twin/name "Pump 1"
+        Note over A: name is "Pump 1"
+        B->>A: te/device/pump001// {"name": "Pump 001", ...}
+        Note over A: Latest name is replaced with stale value: "Pump 001"
+        A->>B: Publish inline twin: te/device/pump001///twin/name "Pump 001"
+        Note over B: Latest value: "Pump 1" is lost from the broker too
+    end
+```
+
+| Failure | Scenario | What a user sees |
 |---|---|---|
-| D1 | An accidental empty publish deletes a device and its subtree | Empty payload is overloaded as delete entity tree |
+| <a id="inline-and-topic-twin-values-conflict"></a>**Inline and topic twin values conflict** | Shown in the diagram | Inline twin values in the registration conflict with `twin/` topic values and the final value is non deterministic |
+| <a id="invalid-twin-keys-accepted-on-registration"></a>**Invalid twin keys accepted on registration** | At step 1, the registration carries a twin key that the twin APIs reject (e.g: with `@` prefix); the agent accepts it | Invalid twin keys are accepted through the registration payload but rejected in update payload |
+| <a id="twin-update-reverts-after-restart"></a>**Twin update reverts after restart** | The same message order race on an agent restart after step 2 | A twin value updated using the twin API reverts to the older inline value after an agent restart |
+| <a id="twin-value-flips-across-restarts"></a>**Twin value flips across restarts** | Both branches: which one runs depends on the replay order, so repeated restarts can give different results | A twin value flips between two values after an agent restart |
+| <a id="main-device-twin-from-stale-source"></a>**Main device twin restored from a stale source** | The entity is the main device, and `inventory.json` is a third source applied at startup, next to steps 6 to 10 | The main device's twin takes a value from a stale source after a restart |
 
-#### Twin data
+#### No ordering across topics
 
-| ID | What a user sees | Cause |
+A registration and the data that follows hit different topics,
+both from the client to the mapper and from the mapper to Cumulocity.
+Neither the broker nor Cumulocity guarantees order across topics,
+and no confirmation exists that the client or the mapper could wait on.
+
+The diagram shows the first failure in the table below.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant C as Client
+    participant B as Broker
+    participant M as Mapper
+    participant Y as Cumulocity
+    C->>B: te/device/pump001// {"@type": "child-device", "name": "Pump A"}
+    C->>B: te/device/pump001///m/env {"temp": 21}
+    B->>M: registration
+    B->>M: measurement
+    M->>Y: s/us: 101 (create pump001 as "Pump A")
+    M->>Y: s/us/pump001: measurement
+    alt processes the measurement first
+      Note over Y: creates pump001 with the default name and type
+      Note over Y: ignores the 101 because pump001 already exists
+    else processes the 101 first
+      Note over Y: creates pump001 with the provided name
+    end
+```
+
+| Failure | Change from the diagram | What a user sees |
 |---|---|---|
-| T1 | Inline twin values in registration conflicts with `twin/` topic values | Inline twin creates a second copy that is never maintained |
-| T2 | Invalid twin keys, rejected by twin APIS, are accepted in the registration payload | No key validation on the registration payload |
-| T3 | An inline twin value updated using the twin API reverts to the older value after an agent restart | Two sources of truth for the twin value and the delievery order determines the winner, which can be either the new or the old value |
-| T4 | A twin value flips between two values after an agent restart | Retained messages across topics replay in no defined order; the inline copy and the twin topic disagree |
-| T5 | The main device's twin takes a value from a stale source after a restart | Three sources (inline, twin topic, `inventory.json`) and the arbitrary replay order could restore a stale value |
+| <a id="cloud-entity-created-with-defaults"></a>**Cloud entity created with defaults** | Shown in the diagram | The cloud entity has the default `name` and `type` instead of the ones the user provided |
+| <a id="premature-auto-registration"></a>**Premature auto-registration** | Steps 3 and 4 arrive in the opposite order, and the mapper auto-registers `pump001` from the measurement | Data published right after a registration is processed before it, and the entity is auto-registered prematurely |
 
-#### Persistence across restarts
+#### Other failures
 
-| ID | What a user sees | Cause |
+| Failure | What a user sees | Cause |
 |---|---|---|
-| P1 | Entities registered in one session are missing after a broker restart | mosquitto flushes retained state every 30 minutes by default, and these unflushed messages could be lost on an ungraceful shutdown. But the mapper rebuilds its state from it on every restart, diverging from its own previous state and the agent |
-| P2 | Entity deletions or updates made while the mapper was down is not applied to the cloud | The mapper is stateless, so on restart it cannot tell an update from a new registration |
-| P3 | A deletion made while the agent was down is lost | The empty retained message rides the broker's session queue, which a broker restart can drop |
+| <a id="mqtt-and-http-disagree-on-parent-order"></a>**MQTT and HTTP disagree on parent-before-child** | Registering a child before its parent succeeds over MQTT and fails over HTTP | Deliberate: each API behaves as its shape allows; HTTP can give immediate feedback, MQTT cannot |
+| <a id="unstarted-service-shown-as-up"></a>**Unstarted service shown as up** | A service that never started shows as `up` in the cloud | The mapper must supply a status in the `102` message and hardcodes `up` |
+| <a id="re-registration-wipes-external-id"></a>**Re-registration wipes the external id** | Re-publishing a registration to change the parent wipes the external id | An MQTT update is a full replace, not a merge |
+| <a id="empty-publish-deletes-subtree"></a>**Empty publish deletes a subtree** | An accidental empty publish deletes a device and its subtree | An empty payload means "delete the entity and its subtree" |
 
 ## Proposed design
 
@@ -195,31 +311,196 @@ that does not survive an outage.
 4. Inline twin data in registration messages are dropped.
    The `twin/` channels are the only source of twin data.
 
-### Summary of changes
+### How it works
 
-The IDs refer to the components: agent: `AG` and mapper: `MP`.
-Read subsequent sections for details.
+Clients still register entities over the `te/+/+/+/+` MQTT topics or HTTP.
+The agent consumes these as requests and builds the entity store from them.
+It assigns and tracks  sequence numbers for all lifecycle events that it sees.
+These sequence numbers are used for delta syncing mappers.
+It serves the entity snapshot via HTTP for conusmers like mappers,
+and also publishes lifecycle events on `te/entities/events` topic while live.
 
-| ID | Component | Change | Fixes | Breaks |
-|---|---|---|---|---|
-| AG1 | Agent | Entity metadata topics are processed as requests; a byte-identical request is a no-op; the agent does not own or maintain these topics. The entity lifecycle events channel with full entity metadata is the one to be consumed. | R1: refused registration stays with the broker but not consumed by other consumers <br>U1: working registration replaced by a broken one is also not consumed | `te/+/+/+/+` is no longer the entity list |
-| AG2 | Agent | Full replace over MQTT, partial update over HTTP `PATCH`; an MQTT declaration that drops a currently set core key is rejected | U2: re-declaring wipes the external id | Nothing |
-| AG3 | Agent | One validation rule set for registration and update | R2: registration accepts invalid relationships<br>R3: agent and mapper disagree on validity of the samean explicit entity | Previously accepted invalid registrations are rightly rejected |
-| AG4 | Agent | Minimal registration schema; inline twin deprecated over MQTT, kept on HTTP `POST` | T1: Inline twin values in registration conflicts with `twin/` topic values<br> T2: invalid twin key accepted through registration<br> T3: twin value reverts after agent restart<br> T4: twin value flips after agent restart<br> T5: main device twin value reverted from stale source | Clients that inline twin over MQTT |
-| AG5 | Agent | Ordered event channel for entity creation, updation, and deletion events. Mappers consume this instead of entity metadata on broker. | P1: entities lost after broker restart<br>P2: parent change missed while mapper down | Nothing |
-| AG6 | Agent | Persisted contiguous sequence number for metadata changes, returned by the snapshot | P1: entities lost after broker restart<br> P2: parent change missed while mapper down | Nothing |
-| AG7 | Agent | REST endpoint that returns all change events from any sequence number, backed by a compacted log with tombstones | P2: deletion missed while mapper down | Nothing |
-| AG8 | Agent | Deletion over HTTP with a cascade flag; MQTT empty payload is a live, leaf-only request | D1: accidental empty publish deletes a subtree (mitigated)<br>P3: deletion lost while agent down | Cascading delete over MQTT |
-| AG9 | Agent | `inventory.json` applied only when its content changed | T5: main device twin taken from a stale source (file source) | Nothing |
-| MP1 | Mapper | Sync from the agent on every connect and on agent restart and follow the lifecycle events channel | P1: entities lost after broker restart<br> P2: parent change missed while mapper down | Hard dependency on the agent |
-| MP2 | Mapper | No independent validation, no auto-registration. Mapper only follows the agent. | R3: agent and mapper disagree on validity | Nothing |
-| MP3 | Mapper | The pending entity buffer is still retained as data messages can still be received by the mapper before the lifecycle event message for the same is received | R5: data processed before its registration (mitigated) | Nothing |
-| MP4 | Mapper | Confirm cloud twin creation with an identity lookup and gate data until confirmed | R6: cloud gets data before the entity exists | First-data latency |
-| MP5 | Mapper | Reconcile parent and external id changes with retries; `@id` updatable for children and services | R3: mapper refuses to change a derived id<br> P2: parent change missed while mapper down | Nothing |
-| MP6 | Mapper | Persist the last sequence fully applied to the cloud | P2: changes missed while mapper down | Nothing |
-| MP7 | Mapper | Services created with status `unknown` | R7: service that never started shows `up` | Monitoring built on the fabricated `up` |
+The mapper no longer builds its entity cache from the `te/+/+/+/+` topics.
+It learns about entities only from the agent:
+from a snapshot over HTTP when it starts or reconnects,
+and lifecycle events on `te/entities/events` while it runs.
 
-### Agent
+Twin data and telemetry still go directly from the client to the mapper
+through the broker, as they do today.
+
+The following diagram captures this scheme:
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant C as Client
+    participant B as Broker
+    participant A as Agent
+    participant M as Mapper
+    participant Y as Cumulocity
+    A->>B: subscribe te/+/+/+/+ (registration requests)
+    M->>B: subscribe te/entities/events (lifecycle events, NOT te/+/+/+/+)
+    M->>B: subscribe te/+/+/+/+/twin/+ and te/+/+/+/+/m/+
+    C->>B: te/device/child01// (@type, @parent)
+    C->>B: te/device/child01///twin/name and twin/type
+    C->>B: te/device/child01///m/environment
+    B->>A: te/device/child01//
+    Note over A: validates it, stores it with seq 10
+    B->>M: twin values and measurement
+    Note over M: does not know child01 yet, so holds them
+    A->>B: te/entities/events (seq 10, created child01)
+    B->>M: te/entities/events (seq 10, created child01)
+    M->>Y: create child01, with the held name and type
+    Note over M,Y: mapper waits until Cumulocity confirms child01 exists
+    Note over M: persists seq 10 as applied to the cloud
+    M->>Y: publish the rest of the cached messages, in order
+```
+
+* Steps 1 to 3: only the agent subscribes to the registration topics.
+  The mapper subscribes to the agent's event channel and to the twin and telemetry topics.
+* Steps 4 to 6: the client publishes the registration, the twin values and a measurement.
+* Step 7: the agent validates the registration and stores it with the next sequence number, say 10.
+* Step 8: the twin values and the measurement usually reach the mapper before the agent's event.
+  The mapper does not know `child01` yet, so it caches them instead of auto-registering `child01`.
+* Steps 9 and 10: the agent publishes the `created` lifecycle event for `child01`.
+* Step 11: the mapper creates `child01` in Cumulocity, using the held `name` and `type`.
+* Step 12: once Cumulocity confirms that `child01` exists,
+  the mapper sends the rest of the held data in order,
+  and persists 10 as the last sequence it has applied to the cloud.
+
+The sections below take the root causes from the [failure catalogue](#failure-catalogue) one at a time,
+and show which part of this flow removes each one.
+The [agent changes](#agent-changes) and [mapper changes](#mapper-changes) give the details.
+
+#### One validation, at the agent
+
+Fixes: [agent and mapper validate entity registrations independently](#agent-and-mapper-validate-entity-registrations-independently).
+
+The agent validates registrations and updates with one rule set ([AG3](#ag3-one-validation-rule-set-for-entity-metadata)).
+The mapper does not validate entity metadata and does not auto-register entities from data
+([MP2](#mp2-no-independent-entity-metadata-validation)).
+It applies what the agent's lifecycle events carry which is already validated.
+So an entity reaches the cloud only if the agent accepted it,
+and every entity the agent accepted reaches the cloud.
+
+The registration topics become requests to the agent ([AG1](#ag1-entity-topics-are-requests)).
+A rejected request stays on the broker, but no consumer reads it,
+so it can no longer reach the cloud, or replace a valid entity when the mapper restarts.
+The result of a request goes to the lifecycle events channel when it is accepted,
+and to `te/errors` when it is rejected.
+
+#### Mappers follow the agent's event log
+
+Fixes: [the mapper rebuilds its state from the broker on every restart](#the-mapper-rebuilds-its-state-from-the-broker-on-every-restart).
+
+The agent gives every accepted change the next sequence number ([AG6](#ag6-sequence-number-in-entity-lifecycle-events)),
+persists it in its entity log,
+and publishes it as a lifecycle event ([AG5](#ag5-new-entity-lifecycle-events-channel)).
+The numbers have no gaps, so a consumer that gets 1045 right after 1043 knows that it missed 1044.
+The same log is served over HTTP ([AG7](#ag7-rest-endpoint-for-entity-changes)):
+`GET /te/v1/entities/changes` returns every entity, and a tombstone for every deleted one,
+and `?since=<seq>` returns only the entries changed after `seq`.
+
+The mapper persists one number:
+the last sequence it has fully applied to the cloud ([MP6](#mp6-mapper-persistence)).
+Whenever it reconnects with the broker,
+it only fetches the changes from the last seen event/sequence number.
+It never rebuilds its state from the retained entity metadata messages,
+so retained messages lost by the broker no longer matter to it.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant M as Mapper
+    participant B as Broker
+    participant A as Agent
+    M->>B: subscribe te/entities/events
+    M->>A: GET /te/v1/entities/changes?since=0
+    A-->>M: every entity and tombstone, upto seq: 100
+    Note over M: loads its entity cache and persists seq: 100
+    B->>M: event seq 99 (event while the snapshot was being prepared)
+    Note over M: discards, as already received in the snapshot
+    A->>B: te/entities/events (seq 101: created child01)
+    B->>M: te/entities/events (seq 101)
+    Note over M: applies and advances seq to 101
+    opt mapper restart, after agent advances
+        Note over M: Restart
+        M->>A: GET /te/v1/entities/changes?since=101
+        A-->>M: lifecycle events above 101
+    end
+```
+
+* Step 1: the mapper subscribes to the event channel before it fetches the snapshot,
+  so an event published during the fetch is not lost.
+* Steps 2 and 3: the mapper fetches the full snapshot ([MP1](#mp1-sync-entity-snapshot-from-the-agent))
+  and loads them into its entity cache.
+* Step 4: Events that were already seen are discarded.
+* Steps 6 and 7: Events higher than the last persisted one are applied.
+* Steps 7 and 8: when the mapper reconnects to the broker,
+  it fetches only the changes since the last sequence it saw.
+
+#### One source per twin value
+
+Fixes: [a twin value has more than one source](#a-twin-value-has-more-than-one-source).
+
+An MQTT registration carries only the core `@` keys.
+Twin data comes only from the `twin/<key>` topics
+([AG4](#ag4-deprecate-inline-twin-data-in-registration-payload)),
+so the order in which the broker replays the topics no longer decides the value.
+
+An HTTP `POST` can still carry twin data when it creates an entity.
+The agent publishes that data on the `twin/` topics before the `created` event,
+so it is not a second source.
+Lifecycle events carry no twin data either:
+the mapper reads twin values from the `twin/` topics like any other consumer.
+
+For the main device,
+the agent applies `inventory.json` only when the file has changed since it was last applied
+([AG9](#ag9-inventoryjson)),
+so a restart cannot replace a newer twin value with the value from the file.
+
+#### Data waits for its entity
+
+Fixes: [no ordering across topics](#no-ordering-across-topics).
+
+The order is lost at two points, and the mapper holds data at both.
+
+Between the client and the mapper,
+data for a new entity usually arrives before its `created` event (step 8 in the first diagram),
+because the registration now goes through the agent.
+The mapper keeps that data in a buffer per entity
+([MP3](#mp3-pending-buffer-per-entity)), instead of auto-registering the entity.
+Twin data, events and alarms are kept;
+only measurements are dropped when the buffer is full.
+The buffer also gives the cloud entity its initial `name` and `type`.
+
+Between the mapper and Cumulocity,
+the create message and the data use different topics, and the create message is not acknowledged.
+The mapper looks up the new entity's external id until Cumulocity returns it,
+and holds the entity's data until then ([MP4](#mp4-confirmed-cloud-creation)).
+The cost is a short delay before the first data of a new entity reaches the cloud.
+
+#### Other changes
+
+These changes fix the [other failures](#other-failures), which do not share a root cause:
+
+* Parent and external id changes reach the cloud over HTTP, which can fail.
+  The mapper keeps retrying them until they are applied ([MP5](#mp5-reconciliation-of-desired-cloud-state)),
+  and the persisted sequence does not move past a change until it is applied or fails for good.
+* A deletion is a change in the same log.
+  Deletion over HTTP is recorded by the agent before it responds,
+  so a broker restart cannot drop it ([AG8](#ag8-deletion-by-default-limited-to-leaf-entities-only)).
+* An MQTT registration is a full declaration.
+  A declaration that drops a core key that was set explicitly before is rejected,
+  so a forgotten `@id` or `@parent` cannot silently change the entity in the cloud
+  ([AG2](#ag2-entity-metadata-full-update-semantics)).
+* An empty retained payload deletes only a leaf entity.
+  Cascading deletion is available over HTTP only
+  ([AG8](#ag8-deletion-by-default-limited-to-leaf-entities-only)).
+* New services are created with status `unknown` until their first health message
+  ([MP7](#mp7-service-initial-health-status)).
+
+### Agent changes
 
 Each change has the same shape: what changes, why, what it fixes, what it breaks.
 
@@ -247,15 +528,15 @@ Using a single topic for feedback gurantees ordering of entities as they are reg
 
 **Fixes**
 
-- Rejected registration stays on the broker (R1) but does not affect other consumers 
-- A working registration replaced by a broken one (U1)
+- [Refused registration reaches the cloud](#refused-registration-reaches-cloud): the registration stays on the broker, but no consumer reads it
+- [Broken registration stays on the broker](#broken-registration-stays-on-broker)
 
 **Breaks.**
 
 `tedge mqtt sub 'te/+/+/+/+'` is no longer the entity list.
 The documentation that advertises it as such changes to point at the HTTP listing.
 
-#### AG2: Entity metadata update semantics
+#### AG2: Entity metadata full update semantics
 
 An MQTT registration message is a full declaration and replaces the previous one.
 An absent optional key takes its default only if it was never set explicitly.
@@ -297,7 +578,7 @@ such as auto-registered ones or minimal declarations, still get their defaults.
 
 **Fixes**
 
-- Re-declaring to change the parent wipes the external id (U2)
+- [Re-registration wipes the external id](#re-registration-wipes-external-id)
 
 **Breaks.**
 
@@ -321,8 +602,8 @@ Enforcing them at one place eliminates the need for duplication by all consumers
 
 **Fixes**
 
-- Registration accepts invalid metadata (R2)
-- Agent and mapper disagree on a registration (R3 & MP2)
+- [Registration skips update validation](#registration-skips-update-validation)
+- [Mapper refuses what the agent accepts](#mapper-refuses-what-agent-accepts), together with MP2
 
 **Breaks.**
 
@@ -351,11 +632,7 @@ so the cloud twin is created with the right `name` and `type`.
 
 **Fixes**
 
-- Inline twin values in registration conflicts with `twin/` topic values (T1)
-- Registration bypasses twin key validation (T2)
-- Updated twin value reverts after a restart (T3)
-- Twin value flips after a restart (T4)
-- Main device twin restored from a stale source (T5, the inline source)
+- All of [a twin value has more than one source](#a-twin-value-has-more-than-one-source); for [main device twin restored from a stale source](#main-device-twin-from-stale-source), only the inline source
 
 **Breaks.** Clients that inline twin data over MQTT.
 Their migration is one retained publish per twin key.
@@ -394,13 +671,14 @@ the field makes it self describing, for stateless consumers such as flow scripts
 Carrying twin data in the events would make them a second copy of the `twin/` topics,
 the same two-sources problem that AG4 removes.
 The mapper gets the initial `name` and `type` from its pending buffer (MP3) instead.
-`GET /te/v1/entities` may still return the twin view for convenience,
-without a sequence.
+`GET /te/v1/entities` stays the end-user view
+and may still return twin data for convenience.
+It carries no sequence: consumers sync from `/te/v1/entities/changes` (AG7) instead.
 
 **Fixes**
 
-- Entities lost after a broker restart (P1), together with AG6 and MP1
-- Parent change missed while the mapper was down (P2), together with AG6 and MP1
+- [Changes missed while the mapper is down](#changes-missed-while-mapper-down), together with AG6 and MP1
+- [Entities lost on broker restart](#entities-lost-on-broker-restart), together with AG6 and MP1
 
 **Breaks.** Nothing. Additive.
 
@@ -410,7 +688,10 @@ A sequence is persisted with each change
 in the entity log and carried by every event.
 It is contiguous: every published event takes the next number, and only published events take one.
 A no-op request takes none, and neither does a twin change.
-The HTTP listing returns the sequence of the snapshot it serves.
+The changes endpoint (AG7) returns the last sequence the agent recorded
+in its response body,
+and the consumer discards events at or below it.
+`GET /te/v1/entities` carries no sequence.
 
 **Why**
 
@@ -426,18 +707,39 @@ having applied 1043, receiving 1045 means 1044 was lost.
 
 **Fixes**
 
-- Entities lost after a broker restart (P1), together with AG5 and MP1
-- Parent change missed while the mapper was down (P2), together with AG5 and MP1
+- [Changes missed while the mapper is down](#changes-missed-while-mapper-down), together with AG5 and MP1
+- [Entities lost on broker restart](#entities-lost-on-broker-restart), together with AG5 and MP1
 
 **Breaks.**
 
 Nothing
 
-#### AG7: REST endpoint to fetch lifecycle events since a sequence number
+#### AG7: REST endpoint for entity changes
 
-`GET /te/v1/entities/events?since=<seq>` returns the state of every entity
-whose last change (updated or deleted) is above `seq`.
-That is the minimal set of changes a consumer missed, not the full history.
+`GET /te/v1/entities/changes` returns the current state of every entity,
+and a tombstone for every deleted one,
+each stamped with the sequence of its last change.
+`?since=<seq>` narrows it to the entries above `seq`:
+the minimal set of changes a consumer missed, not the full history.
+Each entry has the shape of a lifecycle event (AG5),
+and the response carries the sequence it is current to (AG6) in a top-level `seq`:
+
+```json
+{
+  "seq": 1042,
+  "changes": [
+    {"seq": 1, "event": "created", "entity": "device/main//", "@type": "device"},
+    {"seq": 1038, "event": "updated", "entity": "device/child01//", "@type": "child-device", "@parent": "device/main//"},
+    {"seq": 1042, "event": "deleted", "entity": "device/child05//", "@id": "tedge-child05"}
+  ]
+}
+```
+
+The agent reads the sequence and the entries in one atomic step,
+so the response holds exactly the changes up to that sequence.
+The top-level `seq` is needed even though entries carry their own:
+a `since` response with no changes has no entries,
+and a pruned tombstone takes its sequence with it.
 
 The `entity_store.jsonl` log is compacted to the latest record per entity,
 stamped with its sequence.
@@ -448,14 +750,22 @@ Tombstones are small and may be kept indefinitely.
 
 **Why**
 
-A snapshot shows the current state of every entity, but not which ones changed,
+A plain entity list shows the current state of every entity, but not which ones changed,
 and a deleted entity is simply absent from it.
 Without this endpoint, every consumer has to persist and diff its own copy
 of the entity set to find what changed while it was down.
 
+One endpoint serves both the snapshot and the delta,
+in the same shape as the events,
+so a consumer parses one format.
+It is separate from `GET /te/v1/entities`,
+which stays the end-user view and may include twin data.
+Syncing from that view would give consumers twin data from two sources,
+the problem AG4 removes.
+
 **Fixes**
 
-- Deletion or update missed while the mapper was down (P2), together with MP6
+- [Changes missed while the mapper is down](#changes-missed-while-mapper-down), together with MP6
 
 **Breaks.** Nothing. Additive.
 
@@ -481,8 +791,8 @@ decommissioning is an operator act and belongs on HTTP.
 
 **Fixes**
 
-- Deletion lost while the agent was down (P3)
-- An accidental empty publish deletes a subtree (D1). An accidental clear deletes at most one leaf.
+- [Deletion lost while the agent is down](#deletion-lost-while-agent-down)
+- [Empty publish deletes a subtree](#empty-publish-deletes-subtree): an accidental clear deletes at most one leaf
 
 **Breaks.** Cascading deletion over MQTT.
 
@@ -502,42 +812,39 @@ and a file edit is an explicit operator act that is allowed to win.
 
 **Fixes**
 
-- Main device twin restored from a stale source (T5)
+- [Main device twin restored from a stale source](#main-device-twin-from-stale-source), the `inventory.json` source
 
 **Breaks.**
 
 Nothing.
 
-### Mapper
+### Mapper changes
 
 The c8y mapper is the reference implementation.
 The aws and az mappers do not process registrations today and are unaffected.
 
 #### MP1: Sync entity snapshot from the agent
 
-On every connect, not only the first,
-the mapper subscribes to the event channel, then fetches the snapshot,
-discards events at or below the snapshot sequence, and applies the rest.
-After a restart it also fetches the changes since its persisted sequence (AG7, MP6)
-and reconciles only those with the cloud.
-A gap in the sequence triggers a re-sync to fetch what was missed.
-It also re-syncs when the agent's health status flips to `up`.
-At startup it retries the snapshot until the agent answers
-and forwards nothing before the first snapshot fetch succeeds.
+When the mapper process starts,
+it subscribes to the event channel,
+then fetches the full snapshot from `GET /te/v1/entities/changes` (AG7).
+It loads every live entity into its entity store
+and reconciles with the cloud only the entries above its persisted sequence (MP6),
+tombstones included.
+It discards events at or below the snapshot sequence and applies the rest.
+At startup it retries the fetch until the agent answers
+and forwards nothing before the first fetch succeeds.
 
-```mermaid
-sequenceDiagram
-    participant M as Mapper
-    participant B as Broker
-    participant A as Agent
-    M->>B: subscribe te/entities/events
-    M->>A: GET /te/v1/entities
-    A-->>M: snapshot, seq = 1042
-    B->>M: event seq 1041 (discarded)
-    B->>M: event seq 1043 (applied)
-```
+While running, it re-syncs with `?since=<last seen seq>` instead of the full snapshot
+when it reconnects to the broker, when the agent's health status flips to `up`,
+or when it sees a gap in the sequence.
 
 **Why**
+
+A process start needs the full snapshot, not only the changes since the persisted sequence:
+the mapper persists only that sequence,
+so it must also rebuild its store of the entities that did not change.
+While running, its store is intact and the delta is enough.
 
 A persistent session, with a bounded queue in the broker,
 is prone to data loss on an abrupt broker restarts.
@@ -561,8 +868,8 @@ as the mapper already depends on the agent's HTTP server for file transfer.
 
 **Fixes**
 
-- Entities lost after a broker restart (P1)
-- Parent change missed while the mapper was down (P2)
+- [Changes missed while the mapper is down](#changes-missed-while-mapper-down)
+- [Entities lost on broker restart](#entities-lost-on-broker-restart)
 
 **Breaks.**
 
@@ -579,11 +886,11 @@ until the agent's event arrives.
 **Why**
 
 Two validators with two stores diverge.
-R3 is the agent accepting what the mapper refuses, one layer up from R1.
+They disagree in both directions: [mapper refuses what the agent accepts](#mapper-refuses-what-agent-accepts), and [refused registration reaches the cloud](#refused-registration-reaches-cloud).
 
 **Fixes**
 
-- Agent and mapper disagree on a registration (R3)
+- [Mapper refuses what the agent accepts](#mapper-refuses-what-agent-accepts)
 
 **Breaks**
 
@@ -617,7 +924,7 @@ The buffer is also what gives the cloud twin its initial `name` and `type`.
 
 **Fixes**
 
-- Data processed before its registration (R5, mitigated)
+- [Premature auto-registration](#premature-auto-registration) (mitigated)
 - One noisy unregistered entity no longer evicts the data of every other pending entity
 - Early events and alarms are no longer evicted
 
@@ -662,7 +969,7 @@ and a crash between them leaves an orphan MO.
 
 **Fixes**
 
-- Cloud receives data before the entity exists (R6)
+- [Cloud entity created with defaults](#cloud-entity-created-with-defaults)
 
 **Breaks.**
 
@@ -700,8 +1007,8 @@ Making `@id` mutable (like `@parent`) makes such corrections feasible as well.
 
 **Fixes**
 
-- Parent change missed while the mapper was down (P2)
-- Agent and mapper disagree on a registration (R3, the derived-id case)
+- [Changes missed while the mapper is down](#changes-missed-while-mapper-down), for parent changes
+- [Mapper refuses what the agent accepts](#mapper-refuses-what-agent-accepts), the derived-id case
 
 **Breaks.**
 
@@ -711,8 +1018,8 @@ Nothing.
 
 The mapper persists just one number:
 the last sequence up to which every change has been applied to the cloud.
-On restart it fetches the changes since that sequence (AG7)
-and reconciles only those.
+On restart it fetches the full snapshot (AG7) to rebuild its entity store,
+and reconciles with the cloud only the entries above that sequence.
 A tombstone carries the last `@id`, which is all a cloud deletion needs.
 
 The sequence moves forward only when every change up to it is applied.
@@ -721,8 +1028,8 @@ and the sequence moves past it, so one broken entity cannot block the rest.
 
 **Why**
 
-A snapshot does not contain what was updated or deleted.
-With AG7 the agent already knows what changed since a sequence,
+A plain entity list does not show what was updated or deleted.
+The changes endpoint (AG7) stamps every entry with its sequence and keeps tombstones,
 so the mapper does not need to persist and diff its own copy of the entity set.
 
 **Alternatives**
@@ -740,7 +1047,7 @@ and deletions across mapper restarts would still need the persisted set.
 
 **Fixes**
 
-- Parent change or deletions missed while the mapper was down (P2)
+- [Changes missed while the mapper is down](#changes-missed-while-mapper-down)
 
 **Breaks.**
 
@@ -760,7 +1067,7 @@ so the `unknown` window is short and honest.
 
 **Fixes**
 
-- A service that never started shows as up (R7)
+- [Unstarted service shown as up](#unstarted-service-shown-as-up)
 
 **Breaks.**
 
@@ -802,16 +1109,46 @@ Best practices for the clients:
   `GET /te/v1/entities` is the current entity list.
   The retained entity topics (`te/+/+/+/+`) are requests, not state.
 
+### Failure coverage
+
+Every failure in the [failure catalogue](#failure-catalogue) and the changes that fix it.
+
+| Failure | Fixed by |
+|---|---|
+| [Refused registration reaches the cloud](#refused-registration-reaches-cloud) | [AG1](#ag1-entity-topics-are-requests), [MP2](#mp2-no-independent-entity-metadata-validation) |
+| [Registration skips update validation](#registration-skips-update-validation) | [AG3](#ag3-one-validation-rule-set-for-entity-metadata) |
+| [Mapper refuses what the agent accepts](#mapper-refuses-what-agent-accepts) | [AG3](#ag3-one-validation-rule-set-for-entity-metadata), [MP2](#mp2-no-independent-entity-metadata-validation), [MP5](#mp5-reconciliation-of-desired-cloud-state) |
+| [Broken registration stays on the broker](#broken-registration-stays-on-broker) | [AG1](#ag1-entity-topics-are-requests), [MP1](#mp1-sync-entity-snapshot-from-the-agent) |
+| [Changes missed while the mapper is down](#changes-missed-while-mapper-down) | [AG5](#ag5-new-entity-lifecycle-events-channel), [AG6](#ag6-sequence-number-in-entity-lifecycle-events), [AG7](#ag7-rest-endpoint-for-entity-changes), [MP1](#mp1-sync-entity-snapshot-from-the-agent), [MP5](#mp5-reconciliation-of-desired-cloud-state), [MP6](#mp6-mapper-persistence) |
+| [Entities lost on broker restart](#entities-lost-on-broker-restart) | [AG5](#ag5-new-entity-lifecycle-events-channel), [AG6](#ag6-sequence-number-in-entity-lifecycle-events), [MP1](#mp1-sync-entity-snapshot-from-the-agent) |
+| [Deletion lost while the agent is down](#deletion-lost-while-agent-down) | [AG8](#ag8-deletion-by-default-limited-to-leaf-entities-only) |
+| [Inline and topic twin values conflict](#inline-and-topic-twin-values-conflict) | [AG4](#ag4-deprecate-inline-twin-data-in-registration-payload) |
+| [Invalid twin keys accepted on registration](#invalid-twin-keys-accepted-on-registration) | [AG4](#ag4-deprecate-inline-twin-data-in-registration-payload) |
+| [Twin update reverts after restart](#twin-update-reverts-after-restart) | [AG4](#ag4-deprecate-inline-twin-data-in-registration-payload) |
+| [Twin value flips across restarts](#twin-value-flips-across-restarts) | [AG4](#ag4-deprecate-inline-twin-data-in-registration-payload) |
+| [Main device twin restored from a stale source](#main-device-twin-from-stale-source) | [AG4](#ag4-deprecate-inline-twin-data-in-registration-payload), [AG9](#ag9-inventoryjson) |
+| [Cloud entity created with defaults](#cloud-entity-created-with-defaults) | [MP3](#mp3-pending-buffer-per-entity), [MP4](#mp4-confirmed-cloud-creation) |
+| [Premature auto-registration](#premature-auto-registration) | [MP2](#mp2-no-independent-entity-metadata-validation), [MP3](#mp3-pending-buffer-per-entity) (mitigated) |
+| [MQTT and HTTP disagree on parent-before-child](#mqtt-and-http-disagree-on-parent-order) | Not changed: kept by design |
+| [Unstarted service shown as up](#unstarted-service-shown-as-up) | [MP7](#mp7-service-initial-health-status) |
+| [Re-registration wipes the external id](#re-registration-wipes-external-id) | [AG2](#ag2-entity-metadata-full-update-semantics) |
+| [Empty publish deletes a subtree](#empty-publish-deletes-subtree) | [AG8](#ag8-deletion-by-default-limited-to-leaf-entities-only) (mitigated) |
+
 ## Compatibility and migration
 
 * The mapper does not start without the agent.
+* The retained entity topics (`te/+/+/+/+`) are no longer the entity list.
+  Read it from `GET /te/v1/entities` instead.
 * Twin data in an MQTT registration are rejected.
+  Publish each twin value on its own `twin/<key>` topic instead.
+* An MQTT registration replaces the previous one; partial updates over MQTT stop working.
 * Previously silent invalid registrations are rejected with feedback.
 * An MQTT declaration that omits a previously set core key (`@id`, `@parent` or `@health`) is rejected.
   Resetting such a key to its default goes through HTTP `PATCH`.
 * The first data of a new entity reaches the cloud after its creation is confirmed.
 * Cascading deletion over MQTT stops working. That's limited to HTTP.
 * New services show `unknown` status until their first health message.
+  Monitoring that relied on new services showing `up` sees `unknown` instead.
 
 ## Limitations
 
@@ -855,7 +1192,13 @@ A handful of outage shapes only.
 * Since the existing metadata topics are treated as requests,
   why insist on them being retained?
   Why not even clear them after they are processed?
-* Are tombstones for deleted entities  kept indefinitely or pruned? When?
+* Are tombstones for deleted entities kept indefinitely or pruned? When?
+  A mapper that restarts reconciles deletions from tombstones above its persisted sequence (MP1, MP6),
+  so a tombstone pruned before every consumer has passed its sequence
+  leaves that entity in the cloud.
+  The agent does not know the consumers' sequences,
+  so pruning needs either a retention bound that consumers must catch up within,
+  or a way for consumers to report the sequence they have applied.
 * Introduce a grace period before auto-registration or not.
 * Pending buffer and hold queue bounds, and how overflow is exposed.
 * How to make `@id` derivation pluggable through flows.
