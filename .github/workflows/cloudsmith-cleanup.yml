@@ -45,7 +45,7 @@ jobs:
           if [ -n "$KEEP" ]; then args+=(--keep "$KEEP"); fi
           if [ -n "$MAX_AGE" ]; then args+=(--max-age "$MAX_AGE"); fi
           if [ "$DRY_RUN" = true ]; then args+=(--dry-run); fi
-          ./ci/admin/cloudsmith_admin.sh cleanup "${args[@]}"
+          ./ci/admin/cloudsmith_cleanup.py "${args[@]}"
         env:
           PUBLISH_TOKEN: ${{ secrets.PUBLISH_TOKEN }}
           # Empty on scheduled runs, which then keep the 50 most recent versions
