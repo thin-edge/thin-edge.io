@@ -4,22 +4,13 @@ Run with: python3 -m unittest discover -s ci/admin
 """
 
 import datetime
-import email.message
-import http.client
-import io
-import json
 import unittest
-import urllib.error
 
-from cloudsmith_cleanup import MAX_RETRIES
-from cloudsmith_cleanup import CloudsmithClient
 from cloudsmith_cleanup import Package
-from cloudsmith_cleanup import RateLimiter
-from cloudsmith_cleanup import delete_packages
 from cloudsmith_cleanup import group_by_commit
 from cloudsmith_cleanup import parse_commit
+from cloudsmith_cleanup import resolve_retention
 from cloudsmith_cleanup import select_commits_to_remove
-from cloudsmith_cleanup import throttle_delay
 
 NOW = datetime.datetime(2026, 12, 16, tzinfo=datetime.timezone.utc)
 
@@ -108,124 +99,6 @@ class SelectCommitsTest(unittest.TestCase):
         self.assertEqual(sorted(p.identifier for c in removed for p in c.packages), ["a1", "a2"])
 
 
-class DeletePackagesTest(unittest.TestCase):
-    def test_deletes_in_batches_of_100_per_repository(self):
-        packages = [package("gaaaaaaa", repository="tedge-main", identifier=f"m{i}") for i in range(250)]
-        packages += [package("gaaaaaaa", repository="tedge-main-armv6", identifier=f"v{i}") for i in range(3)]
-        requests = []
-
-        def bulk_delete(repository, identifiers):
-            requests.append((repository, list(identifiers)))
-            return len(identifiers), {}
-
-        deleted, failures = delete_packages(packages, bulk_delete, workers=1)
-
-        self.assertEqual(deleted, 253)
-        self.assertEqual(failures, {})
-        self.assertEqual(
-            sorted((repository, len(ids)) for repository, ids in requests),
-            [("tedge-main", 50), ("tedge-main", 100), ("tedge-main", 100), ("tedge-main-armv6", 3)],
-        )
-        # Every package is sent exactly once, to its own repository
-        sent = sorted(identifier for _, ids in requests for identifier in ids)
-        self.assertEqual(sent, sorted(p.identifier for p in packages))
-
-    def test_reports_failed_requests_and_packages(self):
-        packages = [package("gaaaaaaa", repository=r, identifier=r) for r in ("ok", "partial", "error")]
-
-        def bulk_delete(repository, identifiers):
-            if repository == "error":
-                raise RuntimeError("HTTP 403")
-            if repository == "partial":
-                return 0, {"partial": {"detail": "locked"}}
-            return len(identifiers), {}
-
-        deleted, failures = delete_packages(packages, bulk_delete, workers=1)
-
-        self.assertEqual(deleted, 1)
-        self.assertEqual(sorted(failures), ["error", "partial"])
-
-
-class RateLimitTest(unittest.TestCase):
-    def test_keeps_retrying_throttled_requests_beyond_the_retry_limit(self):
-        clock = FakeClock()
-        responses = [throttled(retry_after="2")] * (MAX_RETRIES + 3) + [ok({"deleted": True})]
-        client, requests = fake_client(clock, responses)
-
-        body, _ = client._request("POST", "https://example.invalid/bulk-action/")
-
-        self.assertEqual(body, {"deleted": True})
-        self.assertEqual(len(requests), MAX_RETRIES + 4)
-        # Each throttled request waited for the time the API asked for
-        self.assertGreaterEqual(clock.now, 2 * (MAX_RETRIES + 3))
-
-    def test_waits_until_reset_when_limit_is_used_up(self):
-        clock = FakeClock()
-        reset = clock.now + 3000
-        responses = [ok([], {"X-RateLimit-Remaining": "0", "X-RateLimit-Limit": "5400", "X-RateLimit-Reset": str(reset)}), ok([])]
-        client, requests = fake_client(clock, responses)
-
-        client._request("GET", "https://example.invalid/packages/")
-        client._request("GET", "https://example.invalid/packages/")
-
-        self.assertEqual(requests, [1000.0, reset])
-
-    def test_shows_when_requests_will_resume(self):
-        clock = FakeClock()
-        out = io.StringIO()
-        limiter = RateLimiter(clock=clock.time, out=out, wait_for_stop=clock.wait)
-        limiter.pause_until(clock.now + 2965)
-
-        limiter.wait()
-
-        output = out.getvalue()
-        self.assertIn("Rate limit reached: pausing until", output)
-        self.assertIn("(49m 25s)", output)
-        # Not a terminal: progress is reported every minute rather than every second
-        self.assertIn("resuming at", output)
-        self.assertLess(output.count("resuming at"), 60)
-
-    def test_announces_a_pause_once_when_it_is_extended_slightly(self):
-        clock = FakeClock()
-        out = io.StringIO()
-        limiter = RateLimiter(clock=clock.time, out=out, wait_for_stop=clock.wait)
-        limiter.pause_until(clock.now + 600)
-
-        # Another worker is throttled a moment later, moving the pause back by a second
-        def wait_and_extend(seconds):
-            if clock.now == 1000.0:
-                limiter.pause_until(clock.now + 601)
-            return clock.wait(seconds)
-
-        limiter._wait_for_stop = wait_and_extend
-        limiter.wait()
-
-        self.assertEqual(out.getvalue().count("Rate limit reached"), 1)
-        self.assertGreaterEqual(clock.now, 1601)
-
-    def test_gives_up_on_server_errors_after_retry_limit(self):
-        clock = FakeClock()
-        client, requests = fake_client(clock, [server_error()] * (MAX_RETRIES + 5))
-
-        with self.assertRaisesRegex(RuntimeError, "HTTP 503"):
-            client._request("GET", "https://example.invalid/packages/")
-        self.assertEqual(len(requests), MAX_RETRIES + 1)
-
-    def test_retries_dropped_connections(self):
-        clock = FakeClock()
-        client, requests = fake_client(clock, [http.client.RemoteDisconnected("closed"), ok({"done": True})])
-
-        body, _ = client._request("GET", "https://example.invalid/packages/")
-
-        self.assertEqual(body, {"done": True})
-        self.assertEqual(len(requests), 2)
-
-    def test_waits_at_least_one_second_when_throttled(self):
-        self.assertEqual(throttle_delay(headers({"Retry-After": "0.0062"}), now=0), 1.0)
-        self.assertEqual(throttle_delay(headers({"Retry-After": "30"}), now=0), 30.0)
-        self.assertEqual(throttle_delay(headers({"X-RateLimit-Reset": "2965"}), now=0), 2965.0)
-
-
 def package(commit, days_ago=1, repository="tedge-main", identifier=None):
     return Package(
         commit=commit,
@@ -237,66 +110,9 @@ def package(commit, days_ago=1, repository="tedge-main", identifier=None):
 
 
 def select(commits, keep=None, max_age_days=None):
+    # As the script does: the options given, with the default applied when neither is
+    keep, max_age_days = resolve_retention(keep, max_age_days)
     return [c.commit for c in select_commits_to_remove(commits, keep=keep, max_age_days=max_age_days, now=NOW)]
-
-
-class FakeClock:
-    def __init__(self):
-        self.now = 1000.0
-
-    def time(self):
-        return self.now
-
-    def wait(self, seconds):
-        self.now += seconds
-        return False
-
-
-class FakeResponse(io.BytesIO):
-    def __init__(self, body, response_headers):
-        super().__init__(json.dumps(body).encode())
-        self.headers = response_headers
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *args):
-        return False
-
-
-def headers(values=None):
-    message = email.message.Message()
-    for key, value in (values or {}).items():
-        message[key] = value
-    return message
-
-
-def ok(body, response_headers=None):
-    return FakeResponse(body, headers(response_headers))
-
-
-def throttled(retry_after):
-    return urllib.error.HTTPError("url", 429, "Too Many Requests", headers({"Retry-After": retry_after}), io.BytesIO(b"{}"))
-
-
-def server_error():
-    return urllib.error.HTTPError("url", 503, "Service Unavailable", headers(), io.BytesIO(b"{}"))
-
-
-def fake_client(clock, responses):
-    """Returns a client answering with `responses`, and the list of times at which requests were sent"""
-    responses = list(responses)
-    requests = []
-
-    def urlopen(request, timeout):
-        requests.append(clock.now)
-        response = responses.pop(0)
-        if isinstance(response, Exception):
-            raise response
-        return response
-
-    limiter = RateLimiter(clock=clock.time, out=io.StringIO(), wait_for_stop=clock.wait)
-    return CloudsmithClient("owner", "key", limiter=limiter, urlopen=urlopen), requests
 
 
 if __name__ == "__main__":

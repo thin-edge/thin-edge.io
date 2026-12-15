@@ -700,4 +700,4 @@ jobs:
           VERSION: ${{ github.ref_name }}
           PUBLISH_TOKEN: ${{ secrets.PUBLISH_TOKEN }}
         run: |
-          ./ci/admin/cloudsmith_admin.sh promote "$VERSION"
+          ./ci/admin/cloudsmith_promote.py "$VERSION"
