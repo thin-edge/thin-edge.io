@@ -15,22 +15,31 @@ Args:
 
 ACTION
 
-    cleanup     Remove old versions from the tedge-main and tedge-main-armv6 repositories which
-                where uploaded longer than x days ago.
-    
+    cleanup     Remove development versions from the tedge-main and tedge-main-armv6 repositories.
+                Runs ci/admin/cloudsmith_cleanup.py, which takes the remaining arguments,
+                see: $0 cleanup --help
+
     promote     Promote already published packages from the dev repo to the release repo
 
 Env:
     PUBLISH_TOKEN       Cloudsmith API token used for authorize the delete commands
 
 Flags:
-    --help|-h   Show this help
+    --help|-h           Show this help
 
 Examples:
-    $0 cleanup  
-    # Remove old versions
+    $0 cleanup --keep 30 --dry-run
+    # Show which versions would be removed when keeping the 30 most recent
+
+    $0 promote 1.2.3
+    # Promote a version to the release repositories
 EOF
 }
+
+if [ "$1" = cleanup ]; then
+    shift
+    exec python3 "$(dirname "$0")/cloudsmith_cleanup.py" "$@"
+fi
 
 REST_ARGS=()
 while [ $# -gt 0 ]; do
@@ -84,42 +93,6 @@ fi
 #
 # Functions
 #
-delete_by_version() {
-    if [ $# -lt 1 ]; then
-        echo "Missing version. Please provide the version to delete as the first positional argument" >&2
-        exit 1
-    fi
-    version="$1"
-    cloudsmith ls pkg thinedge/tedge-main -q "version:*$version*" -F json -l 100 \
-    | jq '.data[] | .namespace + "/" + .repository + "/" + .slug' -r \
-    | xargs -Ipackage cloudsmith delete package --yes "${COMMON_ARGS[@]}"
-
-    cloudsmith ls pkg thinedge/tedge-main-armv6 -q "version:*$version*" -F json -l 100 \
-    | jq '.data[] | .namespace + "/" + .repository + "/" + .slug' -r \
-    | xargs -Ipackage cloudsmith delete package --yes "${COMMON_ARGS[@]}"
-}
-
-list_old_versions() {
-    # Only use the "tedge" package to determine the versions
-    # Version filter: Only included versions with "g" in it, as it identifies non-official versions e.g. 1.0.0~rc.2~51+g1234abc
-    # Uploaded filter: Only filter for packages uploaded that are older than x days ago
-    cloudsmith ls pkg thinedge/tedge-main -q "format:deb AND name:^tedge$ AND version:g AND architecture:arm64 AND uploaded:<'60 days ago'" -l 500 -F json \
-    | jq -r '.data[] | .version'
-}
-
-delete_old_versions() {
-    while read -r version; do
-        # Get version commit id from the full version string
-        # as it is common between the different package variants, e.g. rpm, apk, deb, tar
-        # Using the full version would not work due to differences between the version formatting
-        version_commit=$(echo "$version" | cut -d'+' -f2)
-        if [ -n "$version_commit" ]; then
-            echo "Removing old version: $version, commit=$version_commit"
-            delete_by_version "$version_commit"
-        fi
-    done < <(list_old_versions)
-}
-
 promote_version() {
     #
     # Promote version from the main repo to the official release repo
@@ -173,9 +146,6 @@ promote_version() {
 # Main
 #
 case "$COMMAND" in
-    cleanup)
-        delete_old_versions
-        ;;
     promote)
         if [ $# -lt 1 ]; then
             echo "Missing version. Please provide the version as the first positional argument" >&2
