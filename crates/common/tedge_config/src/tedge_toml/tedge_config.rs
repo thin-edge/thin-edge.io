@@ -1116,6 +1116,11 @@ define_tedge_config! {
         #[doku(as = "String")]
         device_topic_id: EntityTopicId,
 
+        /// MQTT input queue size
+        #[tedge_config(default(value = 1024u32))]
+        #[tedge_config(example = "1024")]
+        queue_size: u32,
+
         bind: {
             #[tedge_config(example = "true", default(value = true))]
             /// Creates a mosquitto bridge configuration file with recommended listener settings
