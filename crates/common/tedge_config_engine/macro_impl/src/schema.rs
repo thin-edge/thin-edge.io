@@ -88,6 +88,9 @@ fn default_spec(default: &FieldDefault, ty: &syn::Type) -> TokenStream {
             )
         },
         FieldDefault::FromRoot(root_key) => quote! { DefaultSpec::FromRoot(#root_key) },
+        FieldDefault::FromRootExplicit(root_key) => {
+            quote! { DefaultSpec::FromRootExplicit(#root_key) }
+        }
         FieldDefault::FromKeyVia(via) => {
             let source = &via.key;
             let function = &via.function;

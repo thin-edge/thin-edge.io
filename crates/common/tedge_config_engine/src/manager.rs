@@ -78,7 +78,7 @@ impl ConfigManager {
         self.read_with_root(dto, key, None)
     }
 
-    /// Returns the effective value for `key`, resolving `from_root` defaults
+    /// Returns the effective value for `key`, resolving root references
     /// through `root_resolver`.
     pub fn read_with_root<T: for<'a> Facet<'a>>(
         &self,
@@ -99,7 +99,7 @@ impl ConfigManager {
     }
 
     /// Returns the effective value for `key` along with where it came from,
-    /// resolving `from_root` defaults through `root_resolver`.
+    /// resolving root references through `root_resolver`.
     pub fn resolve_with_root<T: for<'a> Facet<'a>>(
         &self,
         dto: &T,
@@ -171,15 +171,15 @@ impl ConfigManager {
         check_read_only(self.dto_shape, key)
     }
 
-    /// Returns the `from_root` references declared by this schema.
+    /// Returns the root references declared by this schema.
     pub fn root_dependencies(&self) -> Vec<RootDependency> {
         self.defaults.root_dependencies()
     }
 
-    /// Rejects `from_root` references to keys the root config does not define.
+    /// Rejects root references to keys the root config does not define.
     ///
     /// Call this when the root config becomes available, so a misspelled
-    /// `from_root` key is reported as a schema error up front instead of
+    /// root key is reported as a schema error up front instead of
     /// reading as an unset value later.
     pub fn validate_root_dependencies(
         &self,

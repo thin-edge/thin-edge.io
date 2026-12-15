@@ -2,6 +2,7 @@ use std::path::Path;
 use std::path::PathBuf;
 
 use crate::defaults::validate_root_dependencies;
+use crate::defaults::RootRead;
 use crate::defaults::RootResolver;
 use crate::ops::Action;
 use crate::ops::ConfigOps;
@@ -31,8 +32,8 @@ impl FederatedConfig {
 
     /// Adds a source under `prefix`; longer prefixes are matched first.
     ///
-    /// A source using `from_root` defaults can only be mounted once the root
-    /// config (empty prefix) is mounted, and every `from_root` reference is
+    /// A source with root references (see `RootDependency`) can only be mounted
+    /// once the root config (empty prefix) is mounted, and every reference is
     /// checked against the root config's keys, so a schema referencing a
     /// nonexistent root key is a mount-time error rather than a value that
     /// silently reads as unset.
@@ -71,14 +72,15 @@ impl FederatedConfig {
     pub fn read(&self, full_key: &str) -> Result<Option<String>, ConfigError> {
         let (mount, local_key) = self.route(full_key)?;
         let root_mount = self.root_mount();
-        let resolve_root = |key: &str| match root_mount {
-            Some(m) => m.source.read(key, None),
-            None => Ok(None),
+        let resolve_root = |key: &str, read: RootRead| match (root_mount, read) {
+            (Some(m), RootRead::WithDefaults) => m.source.read(key, None),
+            (Some(m), RootRead::Explicit) => m.source.read_explicit(key),
+            (None, _) => Ok(None),
         };
-        // The root config has no `from_root` defaults of its own (mount
+        // The root config has no root references of its own (mount
         // rejects them), so it never needs (and must not recurse into) a
         // root resolver. Without a root mount no resolver is offered, so a
-        // `from_root` default fails loudly instead of reading as unset.
+        // root reference fails loudly instead of reading as unset.
         let resolver: RootResolver = if mount.prefix.is_empty() || root_mount.is_none() {
             None
         } else {

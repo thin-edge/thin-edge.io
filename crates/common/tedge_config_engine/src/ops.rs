@@ -25,6 +25,8 @@ pub enum Action {
 #[async_trait::async_trait]
 pub trait ConfigOps: Send + Sync {
     fn read(&self, key: &str, root: RootResolver<'_>) -> Result<Option<String>, ConfigError>;
+    /// Reads the value set in the file or the environment, without defaults
+    fn read_explicit(&self, key: &str) -> Result<Option<String>, ConfigError>;
     /// Reloads the persisted configuration, applies `action`, and saves it.
     ///
     /// Any environment overrides previously applied to this source are
@@ -32,7 +34,7 @@ pub trait ConfigOps: Send + Sync {
     /// value being changed or leak into the backing file.
     async fn mutate(&mut self, key: &str, action: Action) -> Result<(), ConfigError>;
     fn entries(&self) -> Vec<KeyEntry>;
-    /// The `from_root` references this source's schema declares.
+    /// The root references this source's schema declares.
     fn root_dependencies(&self) -> Vec<RootDependency>;
 }
 
@@ -175,6 +177,11 @@ where
                 value: resolved.value,
             })?;
         self.manager.get(&rendered, key)
+    }
+
+    fn read_explicit(&self, key: &str) -> Result<Option<String>, ConfigError> {
+        self.check_loaded()?;
+        self.manager.get(&self.dto, key)
     }
 
     async fn mutate(&mut self, key: &str, action: Action) -> Result<(), ConfigError> {
