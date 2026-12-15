@@ -1,0 +1,45 @@
+--- !tapi-tbd
+# Lists the CoreFoundation symbols used by thin-edge.io, so that macOS binaries can be
+# linked on Linux without the macOS SDK. If linking fails with
+# "undefined symbol: _CF...", add the missing symbol here.
+tbd-version: 4
+targets: [ x86_64-macos, arm64-macos ]
+install-name: '/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation'
+exports:
+  - targets: [ x86_64-macos, arm64-macos ]
+    symbols:
+      - _CFArrayAppendValue
+      - _CFArrayCreate
+      - _CFArrayCreateMutable
+      - _CFArrayGetCount
+      - _CFArrayGetValueAtIndex
+      - _CFArrayInsertValueAtIndex
+      - _CFDataGetBytePtr
+      - _CFDataGetLength
+      - _CFDictionaryGetValueIfPresent
+      - _CFEqual
+      - _CFNumberGetValue
+      - _CFRelease
+      - _CFRetain
+      - _CFRunLoopGetCurrent
+      - _CFRunLoopIsWaiting
+      - _CFRunLoopRun
+      - _CFRunLoopStop
+      - _CFStringCreateWithBytesNoCopy
+      - _CFStringGetBytes
+      - _CFStringGetCStringPtr
+      - _CFStringGetLength
+      - _CFURLCopyAbsoluteURL
+      - _CFURLCopyFileSystemPath
+      - _CFURLCopyLastPathComponent
+      - _CFURLCreateCopyAppendingPathComponent
+      - _CFURLCreateCopyDeletingLastPathComponent
+      - _CFURLCreateFilePathURL
+      - _CFURLCreateFileReferenceURL
+      - _CFURLCreateFromFileSystemRepresentation
+      - _CFURLResourceIsReachable
+      - _kCFAllocatorDefault
+      - _kCFAllocatorNull
+      - _kCFRunLoopDefaultMode
+      - _kCFTypeArrayCallBacks
+...
