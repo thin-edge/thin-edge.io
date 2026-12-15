@@ -371,6 +371,7 @@ jobs:
             --processes "${{ inputs.processes || '' }}" \
             --include "${{ inputs.include || '' }}" \
             --retries "${{ inputs.retries || vars.SYSTEM_TEST_RETRIES || '0' }}" \
+            --rerun-failed-suites \
             --outputdir output
 
       - name: Upload test results
