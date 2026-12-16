@@ -189,14 +189,15 @@ jobs:
             host_os: ubuntu-24.04
             cargo_options: --no-run
 
+          # Note: The macOS targets are cross-compiled, as zig can link them on Linux
           - target: aarch64-apple-darwin
-            build_with: clang
-            host_os: macos-15
+            build_with: zig
+            host_os: ubuntu-24.04
             cargo_options: --no-run
 
           - target: x86_64-apple-darwin
-            build_with: clang
-            host_os: macos-15
+            build_with: zig
+            host_os: ubuntu-24.04
 
     steps:
       - if: ${{ contains(matrix.host_os, 'ubuntu') }}

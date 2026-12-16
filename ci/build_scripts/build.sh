@@ -221,10 +221,11 @@ install_zig_tools() {
     ZIGLANG_BIN=(
         zig
     )
-    if ! zig --help &>/dev/null; then
-        if ! python3 -m ziglang --help &>/dev/null; then
-            PIP_ROOT_USER_ACTION=ignore pip3 install ziglang --break-system-packages 2>/dev/null || PIP_ROOT_USER_ACTION=ignore pip3 install ziglang
-        fi
+    # cargo-zigbuild prefers the ziglang Python package to a zig binary on the PATH,
+    # so if the package is installed, its version has to be supported too
+    if python3 -m ziglang version &>/dev/null || ! zig version &>/dev/null; then
+        # zig 0.15 crashes when linking the macOS binaries
+        PIP_ROOT_USER_ACTION=ignore pip3 install "ziglang>=0.16,<0.18" --break-system-packages 2>/dev/null || PIP_ROOT_USER_ACTION=ignore pip3 install "ziglang>=0.16,<0.18"
         ZIGLANG_BIN=(
             python3
             -m
@@ -253,6 +254,20 @@ build() {
             cargo $TOOLCHAIN build "$@"
             ;;
     esac
+}
+
+configure_macos_cross_compile() {
+    target="$1"
+
+    # zig does not include the Apple frameworks, so link against stubs which list the symbols that are used
+    target_env=$(echo "$target" | tr '[:lower:]-' '[:upper:]_')
+    export "CARGO_TARGET_${target_env}_RUSTFLAGS=-L framework=$PWD/ci/build_scripts/macos-frameworks"
+
+    # zig ignores the minimum macOS version requested by rustc, and defaults to a much newer one.
+    # rustc prints its minimum version as MACOSX_DEPLOYMENT_TARGET=<version>
+    # shellcheck disable=SC2086
+    deployment_target=$(rustc $TOOLCHAIN --print deployment-target --target "$target")
+    export "${deployment_target?}"
 }
 
 get_build_tool_for_binary() {
@@ -373,6 +388,11 @@ if [ "$BUILD" = 1 ] && [ ${#BINARIES[@]} -gt 0 ]; then
                         # riscv is a newer processor so the minimum glibc version is higher than for other targets
                         if [ -n "$RISCV_GLIBC_VERSION" ]; then
                             BINARY_TARGET="${BINARY_TARGET}.${RISCV_GLIBC_VERSION}"
+                        fi
+                        ;;
+                    *-apple-darwin)
+                        if [ "$(uname -s)" != "Darwin" ]; then
+                            configure_macos_cross_compile "$BINARY_TARGET"
                         fi
                         ;;
                     *gnu*)

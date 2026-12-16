@@ -1,0 +1,15 @@
+--- !tapi-tbd
+# Lists the Security symbols used by thin-edge.io, so that macOS binaries can be
+# linked on Linux without the macOS SDK. If linking fails with
+# "undefined symbol: _Sec...", add the missing symbol here.
+tbd-version: 4
+targets: [ x86_64-macos, arm64-macos ]
+install-name: '/System/Library/Frameworks/Security.framework/Versions/A/Security'
+exports:
+  - targets: [ x86_64-macos, arm64-macos ]
+    symbols:
+      - _SecCertificateCopyData
+      - _SecCopyErrorMessageString
+      - _SecTrustSettingsCopyCertificates
+      - _SecTrustSettingsCopyTrustSettings
+...
