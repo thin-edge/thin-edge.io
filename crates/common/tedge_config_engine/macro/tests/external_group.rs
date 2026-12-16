@@ -236,7 +236,7 @@ mod environment {
             "TEST_DEVICE_NAME".to_owned(),
             "env-device".to_owned(),
         )]);
-        let warnings = mgr.apply_env(&mut dto, &env, &[]);
+        let warnings = mgr.apply_env(&mut dto, &env, &[]).warnings;
         assert_eq!(warnings, Vec::<String>::new());
         assert_eq!(
             mgr.read(&dto, "device.id").unwrap(),

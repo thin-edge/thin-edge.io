@@ -3,12 +3,18 @@ use crate::log::Fancy;
 use crate::log::MaybeFancy;
 use camino::Utf8Path;
 use tedge_config::TEdgeConfig;
+use tedge_config_engine::federated::FederatedConfig;
 use tedge_config_engine::ops::Action;
 use tedge_config_engine::ConfigError;
+use tedge_config_engine::EnvNote;
+use tedge_config_engine::ResolvedValue;
+use tedge_config_engine::ValueOrigin;
 use yansi::Paint as _;
 
 pub struct MapperGetConfigCommand {
     pub key: String,
+    /// Whether to print where the value came from
+    pub verbose: bool,
 }
 
 #[async_trait::async_trait]
@@ -21,14 +27,122 @@ impl Command for MapperGetConfigCommand {
         let fed = tedge_mapper_config::load_federated_config(&tedge_config.config_root())
             .await
             .map_err(anyhow::Error::new)?;
-        match fed.read(&self.key).map_err(anyhow::Error::new)? {
-            Some(value) => println!("{value}"),
+        match fed.resolve(&self.key).map_err(anyhow::Error::new)? {
+            Some(resolved) => {
+                println!("{}", resolved.value);
+                if self.verbose {
+                    // On stderr, so a script capturing stdout gets only the
+                    // value
+                    let source =
+                        describe_source(&fed, &self.key, &resolved).map_err(anyhow::Error::new)?;
+                    eprintln!("{source}");
+                }
+            }
             None => {
                 eprintln!("The provided config key: '{}' is not set", self.key);
+                if self.verbose {
+                    let notes = fed.env_notes(&self.key).map_err(anyhow::Error::new)?;
+                    for note in notes {
+                        eprintln!("  {}", describe_note(&note));
+                    }
+                }
                 std::process::exit(1);
             }
         }
         Ok(())
+    }
+}
+
+/// Describes where the value of `key` came from, one step per line, each
+/// indented one level further than the step before
+///
+/// For example, a device id derived from a certificate whose path is
+/// inherited from the root configuration:
+///
+/// ```text
+///   derived from mappers.c8y.device.cert_path = /etc/tedge/device-certs/tedge-certificate.pem
+///     inherited from device.cert_path
+///       built-in default
+/// ```
+///
+/// On a terminal, keys are yellow, files and values blue, and environment
+/// variables cyan.
+fn describe_source(
+    fed: &FederatedConfig,
+    key: &str,
+    resolved: &ResolvedValue,
+) -> Result<String, ConfigError> {
+    let mut steps = Vec::new();
+    push_steps(fed, key, resolved, &mut steps)?;
+    let lines: Vec<_> = (1..)
+        .zip(steps)
+        .map(|(depth, step)| format!("{}{step}", "  ".repeat(depth)))
+        .collect();
+    Ok(lines.join("\n"))
+}
+
+/// Pushes how `key` got its value, then, for each key that `key` took the
+/// value from, how that key got its own value
+fn push_steps(
+    fed: &FederatedConfig,
+    key: &str,
+    resolved: &ResolvedValue,
+    steps: &mut Vec<String>,
+) -> Result<(), ConfigError> {
+    let notes = notes_suffix(fed, key)?;
+    let source_key = &resolved.source_key;
+    if source_key == key {
+        steps.push(format!("{}{notes}", describe_origin(&resolved.origin)));
+        return Ok(());
+    }
+    let obtained = match &resolved.origin {
+        ValueOrigin::Derived { source_value } => {
+            format!(
+                "derived from {} = {}",
+                source_key.yellow(),
+                source_value.blue()
+            )
+        }
+        _ => format!("inherited from {}", source_key.yellow()),
+    };
+    steps.push(format!("{obtained}{notes}"));
+    if let Some(source) = fed.resolve(source_key)? {
+        push_steps(fed, source_key, &source, steps)?;
+    }
+    Ok(())
+}
+
+fn describe_origin(origin: &ValueOrigin) -> String {
+    match origin {
+        ValueOrigin::File { path } => format!("set in {}", path.blue()),
+        ValueOrigin::Environment { variable } => format!("set by {}", variable.cyan()),
+        ValueOrigin::SchemaDefault => "built-in default".to_owned(),
+        ValueOrigin::Derived { source_value } => format!("derived from {}", source_value.blue()),
+        // `FederatedConfig::resolve` replaces `Explicit` and `Root` with the
+        // file or variable that set the value
+        ValueOrigin::Explicit => "set in the configuration".to_owned(),
+        ValueOrigin::Root => "from the root configuration".to_owned(),
+    }
+}
+
+/// Describes, in brackets, the environment variables for `key` that did not
+/// give `key` its value
+fn notes_suffix(fed: &FederatedConfig, key: &str) -> Result<String, ConfigError> {
+    let notes = fed.env_notes(key)?;
+    Ok(notes
+        .iter()
+        .map(|note| format!(" ({})", describe_note(note)))
+        .collect())
+}
+
+fn describe_note(note: &EnvNote) -> String {
+    match note {
+        EnvNote::Unset { variable } => format!("{} is empty", variable.cyan()),
+        EnvNote::Rejected {
+            variable,
+            value,
+            reason,
+        } => format!("{}={value} is not valid: {reason}", variable.cyan()),
     }
 }
 

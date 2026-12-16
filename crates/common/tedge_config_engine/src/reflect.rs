@@ -307,10 +307,16 @@ fn format_invalid_value(
         ValueOrigin::Root => format!(
             "'{key}' falls back to the root config key '{source_key}', whose value '{value}' is not valid: {reason}"
         ),
-        ValueOrigin::Explicit if source_key == key => {
+        ValueOrigin::Environment { variable } if source_key == key => {
+            format!("Invalid value for '{key}' from {variable}: '{value}' — {reason}")
+        }
+        ValueOrigin::Environment { variable } => format!(
+            "'{key}' is not set, so it falls back to '{source_key}', whose value '{value}' from {variable} is not valid: {reason}"
+        ),
+        ValueOrigin::Explicit | ValueOrigin::File { .. } if source_key == key => {
             format!("Invalid value for '{key}': '{value}' — {reason}")
         }
-        ValueOrigin::Explicit => format!(
+        ValueOrigin::Explicit | ValueOrigin::File { .. } => format!(
             "'{key}' is not set, so it falls back to '{source_key}', whose value '{value}' is not valid: {reason}"
         ),
         ValueOrigin::SchemaDefault if source_key == key => format!(
@@ -762,6 +768,18 @@ mod tests {
         assert_eq!(
             invalid("mqtt.port", "mqtt.port", ValueOrigin::Explicit).to_string(),
             "Invalid value for 'mqtt.port': '188x' — invalid digit found in string"
+        );
+    }
+
+    #[test]
+    fn an_inherited_invalid_value_from_the_environment_names_the_variable() {
+        let origin = ValueOrigin::Environment {
+            variable: "TEDGE_MQTT_PORT".into(),
+        };
+        assert_eq!(
+            invalid("mqtt.tls_port", "mqtt.port", origin).to_string(),
+            "'mqtt.tls_port' is not set, so it falls back to 'mqtt.port', whose value \
+             '188x' from TEDGE_MQTT_PORT is not valid: invalid digit found in string"
         );
     }
 

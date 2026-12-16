@@ -6,8 +6,10 @@ use tedge_config_engine::ops::ConfigOps;
 use tedge_config_engine::ops::TypedConfigOps;
 use tedge_config_engine::ConfigError;
 use tedge_config_engine::ConfigManager;
+use tedge_config_engine::EnvNote;
 use tedge_config_engine::EnvOverrides;
 use tedge_config_engine::KeyEntry;
+use tedge_config_engine::ResolvedValue;
 use tedge_config_engine::RootDependency;
 use tedge_config_engine::RootResolver;
 use tedge_utils::paths::ManagedFile;
@@ -365,11 +367,19 @@ impl CollidingMapper {
 
 #[async_trait::async_trait]
 impl ConfigOps for CollidingMapper {
-    fn read(&self, _key: &str, _root: RootResolver<'_>) -> Result<Option<String>, ConfigError> {
+    fn resolve(
+        &self,
+        _key: &str,
+        _root: RootResolver<'_>,
+    ) -> Result<Option<ResolvedValue>, ConfigError> {
         Err(self.error())
     }
 
     fn read_explicit(&self, _key: &str) -> Result<Option<String>, ConfigError> {
+        Err(self.error())
+    }
+
+    fn env_notes(&self, _key: &str) -> Result<Vec<EnvNote>, ConfigError> {
         Err(self.error())
     }
 
