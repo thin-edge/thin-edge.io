@@ -1,4 +1,5 @@
 use crate::*;
+use assert_matches::assert_matches;
 use futures::SinkExt;
 use std::convert::TryInto;
 use std::time::Duration;
@@ -898,4 +899,254 @@ async fn oversized_messages_are_acknowledged() {
         next_message(&mut con.received).await
     );
     assert_eq!(MaybeMessage::Timeout, next_message(&mut con.received).await);
+}
+
+#[tokio::test]
+async fn resubscribes_after_reconnect_when_a_subscription_was_not_acknowledged() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (mut broker, con) = connect_with_session(&listener).await;
+
+    // The broker goes down after receiving the SUBSCRIBE, but before sending a SubAck
+    let topic = "a/new/topic";
+    timeout(
+        FAKE_BROKER_TIMEOUT,
+        con.subscriptions.subscribe_many([topic.to_owned()]),
+    )
+    .await
+    .expect("subscription request to be queued")
+    .unwrap();
+    let subscribe = broker.next_subscribe().await.unwrap();
+    assert_eq!(topics_of(&subscribe), [topic]);
+    drop(broker);
+
+    // On restart, the broker has kept the session, but not the lost subscription
+    let mut broker = FakeBroker::accept(&listener).await;
+    broker.connack(true).await;
+    let subscribe = broker.next_subscribe().await.unwrap();
+    assert_eq!(topics_of(&subscribe), [topic]);
+}
+
+#[tokio::test]
+async fn resubscribes_after_reconnect_when_the_broker_kept_the_session() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (mut broker, con) = connect_with_session(&listener).await;
+
+    let topic = "a/new/topic";
+    timeout(
+        FAKE_BROKER_TIMEOUT,
+        con.subscriptions.subscribe_many([topic.to_owned()]),
+    )
+    .await
+    .expect("subscription request to be queued")
+    .unwrap();
+    let subscribe = broker.next_subscribe().await.unwrap();
+    broker.suback(&subscribe).await;
+    drop(broker);
+
+    // A broker that crashed restores its session from its last save, which can
+    // be older than the SubAck
+    let mut broker = FakeBroker::accept(&listener).await;
+    broker.connack(true).await;
+    let subscribe = broker.next_subscribe().await.unwrap();
+    assert_eq!(topics_of(&subscribe), [topic]);
+}
+
+#[tokio::test]
+async fn resubscribes_and_sends_initial_message_after_reconnect_with_a_full_queue() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let topic = "a/topic";
+    let mqtt_config = Config::default()
+        .with_port(port)
+        .with_session_name(uniquify!("test-client"))
+        .with_queue_capacity(2)
+        .with_subscriptions(topic.try_into().unwrap())
+        .with_initial_message(|| MqttMessage::new(&Topic::new_unchecked("init"), "up"));
+
+    let connection = tokio::spawn(async move { Connection::new(&mqtt_config).await });
+    let mut broker = FakeBroker::accept(&listener).await;
+    broker.connack(false).await;
+    let subscribe = broker.next_subscribe().await.unwrap();
+    broker.suback(&subscribe).await;
+    let mut con = timeout(FAKE_BROKER_TIMEOUT, connection)
+        .await
+        .expect("connection to be established")
+        .unwrap()
+        .unwrap();
+    drop(broker);
+
+    // While the broker is down, these publishes fill the client's request queue
+    let out = Topic::new_unchecked("out");
+    for i in 0..50 {
+        timeout(
+            FAKE_BROKER_TIMEOUT,
+            con.published.send(MqttMessage::new(&out, format!("{i}"))),
+        )
+        .await
+        .expect("message to be queued")
+        .unwrap();
+    }
+
+    let mut broker = FakeBroker::accept(&listener).await;
+    broker.connack(true).await;
+    let subscribe = broker.next_subscribe().await.unwrap();
+    assert_eq!(topics_of(&subscribe), [topic]);
+    let initial_message = broker
+        .next_matching(|packet| match packet {
+            rumqttc::Packet::Publish(publish) if publish.topic == "init" => Some(publish),
+            _ => None,
+        })
+        .await;
+    assert!(initial_message.is_some(), "Initial message was not sent");
+}
+
+#[tokio::test]
+async fn connection_without_session_or_subscriptions_survives_reconnects() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let mqtt_config = Config::default().with_port(port).with_no_session();
+
+    let connection = tokio::spawn(async move { Connection::new(&mqtt_config).await });
+    let mut broker = FakeBroker::accept(&listener).await;
+    broker.connack(false).await;
+    let mut con = timeout(FAKE_BROKER_TIMEOUT, connection)
+        .await
+        .expect("connection to be established")
+        .unwrap()
+        .unwrap();
+
+    for _ in 0..2 {
+        drop(broker);
+        broker = FakeBroker::accept(&listener).await;
+        broker.connack(false).await;
+    }
+    let topic = Topic::new_unchecked("a/topic");
+    timeout(
+        FAKE_BROKER_TIMEOUT,
+        con.published
+            .send(MqttMessage::new(&topic, "after reconnect")),
+    )
+    .await
+    .expect("message to be queued")
+    .unwrap();
+    let publish = broker.next_publish().await.unwrap();
+    assert_eq!(publish.topic, topic.name);
+}
+
+async fn connect_with_session(listener: &tokio::net::TcpListener) -> (FakeBroker, Connection) {
+    let port = listener.local_addr().unwrap().port();
+    let mqtt_config = Config::default()
+        .with_port(port)
+        .with_session_name(uniquify!("test-client"));
+    let connection = tokio::spawn(async move { Connection::new(&mqtt_config).await });
+    let mut broker = FakeBroker::accept(listener).await;
+    broker.connack(false).await;
+    let con = timeout(FAKE_BROKER_TIMEOUT, connection)
+        .await
+        .expect("connection to be established")
+        .unwrap()
+        .unwrap();
+    (broker, con)
+}
+
+fn topics_of(subscribe: &rumqttc::Subscribe) -> Vec<&str> {
+    subscribe.filters.iter().map(|f| f.path.as_str()).collect()
+}
+
+const FAKE_BROKER_TIMEOUT: Duration = Duration::from_secs(5);
+
+struct FakeBroker {
+    stream: tokio::net::TcpStream,
+    buffer: bytes::BytesMut,
+}
+
+impl FakeBroker {
+    async fn accept(listener: &tokio::net::TcpListener) -> Self {
+        let (stream, _) = timeout(FAKE_BROKER_TIMEOUT, listener.accept())
+            .await
+            .expect("client to connect")
+            .unwrap();
+        let mut broker = FakeBroker {
+            stream,
+            buffer: bytes::BytesMut::new(),
+        };
+        let connect = timeout(FAKE_BROKER_TIMEOUT, broker.next_packet()).await;
+        assert_matches!(connect, Ok(Some(rumqttc::Packet::Connect(..))));
+        broker
+    }
+
+    async fn connack(&mut self, session_present: bool) {
+        let mut out = bytes::BytesMut::new();
+        rumqttc::ConnAck::new(rumqttc::ConnectReturnCode::Success, session_present)
+            .write(&mut out)
+            .unwrap();
+        self.send(out).await;
+    }
+
+    async fn suback(&mut self, subscribe: &rumqttc::Subscribe) {
+        let granted = subscribe
+            .filters
+            .iter()
+            .map(|f| rumqttc::SubscribeReasonCode::Success(f.qos))
+            .collect();
+        let mut out = bytes::BytesMut::new();
+        rumqttc::SubAck::new(subscribe.pkid, granted)
+            .write(&mut out)
+            .unwrap();
+        self.send(out).await;
+    }
+
+    async fn send(&mut self, packet: bytes::BytesMut) {
+        use tokio::io::AsyncWriteExt;
+        timeout(FAKE_BROKER_TIMEOUT, self.stream.write_all(&packet))
+            .await
+            .expect("client to read the packet")
+            .unwrap();
+    }
+
+    async fn next_subscribe(&mut self) -> Option<rumqttc::Subscribe> {
+        self.next_matching(|packet| match packet {
+            rumqttc::Packet::Subscribe(subscribe) => Some(subscribe),
+            _ => None,
+        })
+        .await
+    }
+
+    async fn next_publish(&mut self) -> Option<rumqttc::Publish> {
+        self.next_matching(|packet| match packet {
+            rumqttc::Packet::Publish(publish) => Some(publish),
+            _ => None,
+        })
+        .await
+    }
+
+    // Skips packets until `f` returns `Some`, giving up after FAKE_BROKER_TIMEOUT
+    async fn next_matching<T>(
+        &mut self,
+        mut f: impl FnMut(rumqttc::Packet) -> Option<T>,
+    ) -> Option<T> {
+        let receive = async {
+            loop {
+                if let Some(matched) = f(self.next_packet().await?) {
+                    return Some(matched);
+                }
+            }
+        };
+        timeout(FAKE_BROKER_TIMEOUT, receive).await.ok().flatten()
+    }
+
+    async fn next_packet(&mut self) -> Option<rumqttc::Packet> {
+        use tokio::io::AsyncReadExt;
+        loop {
+            match rumqttc::Packet::read(&mut self.buffer, 1024 * 1024) {
+                Ok(packet) => return Some(packet),
+                Err(rumqttc::Error::InsufficientBytes(_)) => {
+                    if self.stream.read_buf(&mut self.buffer).await.ok()? == 0 {
+                        return None;
+                    }
+                }
+                Err(err) => panic!("Invalid MQTT packet: {err}"),
+            }
+        }
+    }
 }
