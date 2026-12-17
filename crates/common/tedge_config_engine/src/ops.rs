@@ -1,9 +1,14 @@
-use camino::Utf8Path;
+use std::collections::HashMap;
 
+use camino::Utf8Path;
 use facet::Facet;
 use tedge_utils::paths::ManagedFile;
 
+use crate::defaults::AppliedEnv;
+use crate::defaults::EnvNote;
 use crate::defaults::EnvOverrides;
+use crate::defaults::RejectedKey;
+use crate::defaults::ResolvedValue;
 use crate::defaults::RootDependency;
 use crate::defaults::RootResolver;
 use crate::defaults::ValueOrigin;
@@ -24,9 +29,29 @@ pub enum Action {
 /// Object-safe boundary used to mount different DTO types in one config space.
 #[async_trait::async_trait]
 pub trait ConfigOps: Send + Sync {
-    fn read(&self, key: &str, root: RootResolver<'_>) -> Result<Option<String>, ConfigError>;
+    /// Reads the effective value, formatted as the type of `key`, along with
+    /// where the value came from
+    ///
+    /// The source key is local to this source, except for a value with
+    /// [ValueOrigin::Root], whose source key is a key of the root config.
+    fn resolve(
+        &self,
+        key: &str,
+        root: RootResolver<'_>,
+    ) -> Result<Option<ResolvedValue>, ConfigError>;
+    /// Reads the effective value
+    fn read(&self, key: &str, root: RootResolver<'_>) -> Result<Option<String>, ConfigError> {
+        Ok(self.resolve(key, root)?.map(|resolved| resolved.value))
+    }
     /// Reads the value set in the file or the environment, without defaults
     fn read_explicit(&self, key: &str) -> Result<Option<String>, ConfigError>;
+    /// Lists the environment variables that were ignored for `key` or that
+    /// unset `key`
+    ///
+    /// A variable with an invalid value is ignored. An empty variable unsets
+    /// `key` and hides any value in the file, unless a later variable sets
+    /// `key` again.
+    fn env_notes(&self, key: &str) -> Result<Vec<EnvNote>, ConfigError>;
     /// Reloads the persisted configuration, applies `action`, and saves it.
     ///
     /// Any environment overrides previously applied to this source are
@@ -43,6 +68,11 @@ pub struct TypedConfigOps<T> {
     manager: ConfigManager,
     dto: T,
     file: ManagedFile,
+    /// The environment variable that last set or unset each key overridden in
+    /// `dto`
+    env_variables: HashMap<String, String>,
+    /// Keys whose variable has a value that is not valid for that key
+    rejected_keys: Vec<RejectedKey>,
     /// Why the file could not be loaded, returned by reads so one broken file
     /// doesn't stop other sources mounted alongside it from loading
     load_error: Option<ConfigError>,
@@ -65,6 +95,8 @@ where
             manager,
             dto,
             file,
+            env_variables: HashMap::new(),
+            rejected_keys: Vec::new(),
             load_error,
         }
     }
@@ -75,6 +107,8 @@ where
             manager,
             dto: T::default(),
             file,
+            env_variables: HashMap::new(),
+            rejected_keys: Vec::new(),
             load_error: None,
         }
     }
@@ -84,8 +118,11 @@ where
     }
 
     /// Applies the manager's configured environment prefix to this DTO.
+    ///
+    /// Like the other `apply_env*` methods, returns a warning for each
+    /// variable that names an unknown key or has an invalid value.
     pub fn apply_env(&mut self, env: &EnvOverrides) -> Vec<String> {
-        self.manager.apply_env(&mut self.dto, env, &[])
+        self.apply_env_excluding(env, &[])
     }
 
     /// Applies environment overrides while leaving more specific prefixes untouched.
@@ -94,13 +131,26 @@ where
         env: &EnvOverrides,
         exclude_prefixes: &[&str],
     ) -> Vec<String> {
-        self.manager.apply_env(&mut self.dto, env, exclude_prefixes)
+        let applied = self.manager.apply_env(&mut self.dto, env, exclude_prefixes);
+        self.record_env(applied)
     }
 
     /// Applies environment overrides using a caller-provided prefix.
     pub fn apply_env_with_prefix(&mut self, prefix: &str, env: &EnvOverrides) -> Vec<String> {
         let all_keys = self.manager.keys::<T>();
-        env.apply_with_prefix(&mut self.dto, prefix, &all_keys)
+        let applied = env.apply_with_prefix(&mut self.dto, prefix, &all_keys);
+        self.record_env(applied)
+    }
+
+    /// Remembers which variable set or unset each key, returning the warnings
+    fn record_env(&mut self, applied: AppliedEnv) -> Vec<String> {
+        // A later variable for the same key replaces the earlier variable, just
+        // as the later value replaced the earlier value in the DTO
+        let overridden = applied.overridden.into_iter();
+        self.env_variables
+            .extend(overridden.map(|o| (o.key, o.variable)));
+        self.rejected_keys.extend(applied.rejected);
+        applied.warnings
     }
 
     /// Returns the in-memory DTO after file and environment inputs have been applied.
@@ -150,13 +200,27 @@ impl<T> ConfigOps for TypedConfigOps<T>
 where
     T: for<'a> Facet<'a> + Default + Send + Sync,
 {
-    fn read(&self, key: &str, root: RootResolver<'_>) -> Result<Option<String>, ConfigError> {
+    fn resolve(
+        &self,
+        key: &str,
+        root: RootResolver<'_>,
+    ) -> Result<Option<ResolvedValue>, ConfigError> {
         self.check_loaded()?;
-        let Some(resolved) = self.manager.resolve_with_root(&self.dto, key, root)? else {
+        let Some(mut resolved) = self.manager.resolve_with_root(&self.dto, key, root)? else {
             return Ok(None);
         };
-        if resolved.source_key == key && resolved.origin == ValueOrigin::Explicit {
-            return Ok(Some(resolved.value));
+        if resolved.origin == ValueOrigin::Explicit {
+            resolved.origin = match self.env_variables.get(&resolved.source_key) {
+                Some(variable) => ValueOrigin::Environment {
+                    variable: variable.clone(),
+                },
+                None => ValueOrigin::File {
+                    path: self.file.path().to_owned(),
+                },
+            };
+            if resolved.source_key == key {
+                return Ok(Some(resolved));
+            }
         }
         // A default arrives as the string of another key, the root config or
         // the schema, which can be a different type: `c8y.url = example.com`
@@ -172,16 +236,37 @@ where
                     ConfigError::ParseError(reason) => reason,
                     e => e.to_string(),
                 },
-                source_key: resolved.source_key,
-                origin: resolved.origin,
-                value: resolved.value,
+                source_key: resolved.source_key.clone(),
+                origin: resolved.origin.clone(),
+                value: resolved.value.clone(),
             })?;
-        self.manager.get(&rendered, key)
+        Ok(self
+            .manager
+            .get(&rendered, key)?
+            .map(|value| ResolvedValue { value, ..resolved }))
     }
 
     fn read_explicit(&self, key: &str) -> Result<Option<String>, ConfigError> {
         self.check_loaded()?;
         self.manager.get(&self.dto, key)
+    }
+
+    fn env_notes(&self, key: &str) -> Result<Vec<EnvNote>, ConfigError> {
+        let unset_by = match self.read_explicit(key)? {
+            Some(_) => None,
+            None => self.env_variables.get(key).cloned(),
+        };
+        let unset = unset_by.map(|variable| EnvNote::Unset { variable });
+        let rejected =
+            self.rejected_keys
+                .iter()
+                .filter(|r| r.key == key)
+                .map(|r| EnvNote::Rejected {
+                    variable: r.variable.clone(),
+                    value: r.value.clone(),
+                    reason: r.reason.clone(),
+                });
+        Ok(unset.into_iter().chain(rejected).collect())
     }
 
     async fn mutate(&mut self, key: &str, action: Action) -> Result<(), ConfigError> {
@@ -198,6 +283,8 @@ where
         }
         self.save(&dto).await?;
         self.dto = dto;
+        self.env_variables.clear();
+        self.rejected_keys.clear();
         self.load_error = None;
         Ok(())
     }

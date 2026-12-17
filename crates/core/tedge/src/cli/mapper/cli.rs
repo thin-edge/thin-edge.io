@@ -49,6 +49,7 @@ impl BuildCommand for MapperCli {
                 Ok(MapperGetConfigCommand {
                     key: tedge_mapper_config::mapper_key_from_dir_key(&key, &config.config_root())
                         .await,
+                    verbose: false,
                 }
                 .into_boxed())
             }

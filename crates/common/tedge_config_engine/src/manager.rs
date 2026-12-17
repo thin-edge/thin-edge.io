@@ -3,6 +3,7 @@ use facet::Shape;
 
 use crate::append_remove::AppendRemoveRegistry;
 use crate::defaults::config_get_with_defaults;
+use crate::defaults::AppliedEnv;
 use crate::defaults::DefaultsRegistry;
 use crate::defaults::EnvOverrides;
 use crate::defaults::RootDependency;
@@ -242,15 +243,15 @@ impl ConfigManager {
     /// Applies environment variable overrides to the DTO using the configured prefix.
     ///
     /// `exclude_prefixes` is used for more specific namespaces such as
-    /// `TEDGE_MAPPER_`. Returns warnings for unknown keys.
+    /// `TEDGE_MAPPER_`.
     pub fn apply_env<T: for<'a> Facet<'a>>(
         &self,
         dto: &mut T,
         env: &EnvOverrides,
         exclude_prefixes: &[&str],
-    ) -> Vec<String> {
+    ) -> AppliedEnv {
         let Some(prefix) = &self.env_prefix else {
-            return Vec::new();
+            return AppliedEnv::default();
         };
         let all_keys = self.keys::<T>();
         env.apply_with_prefix_excluding(dto, prefix, &all_keys, exclude_prefixes)
