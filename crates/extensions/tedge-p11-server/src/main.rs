@@ -69,7 +69,12 @@ pub struct Args {
     #[arg(long, env = "TEDGE_DEVICE_CRYPTOKI_PIN", hide_env_values = true)]
     pin: Option<String>,
 
-    /// A URI of the token/object to use.
+    /// A URI limiting the tokens and keys that clients can use.
+    ///
+    /// Management requests (init, create/delete key, change PIN) and reading public keys can only
+    /// use the token or key selected by this URI. If the URI selects a key, only that key can be
+    /// used. For signing, the attributes of this URI take precedence over the requested ones.
+    /// Listing tokens, and listing keys of an explicitly requested token, is not limited.
     ///
     /// See RFC #7512.
     #[arg(long, env = "TEDGE_DEVICE_CRYPTOKI_URI", hide_env_values = true)]

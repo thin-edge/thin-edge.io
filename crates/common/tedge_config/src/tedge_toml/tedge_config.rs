@@ -492,9 +492,12 @@ define_tedge_config! {
         #[tedge_config(example = "/etc/tedge/device-certs/tedge.csr", default(function = "default_device_csr"), reader(private))]
         csr_path: AbsolutePath,
 
-        /// A PKCS#11 URI of the private key.
+        /// A PKCS #11 URI of the private key.
         ///
-        /// See RFC #7512.
+        /// If cryptoki is enabled (`cryptoki.mode` isn't `off`) a keypair selected by this option will be used to
+        /// connect to the cloud instead of `device.key_path`.
+        ///
+        /// For more information about PKCS #11 URIs, see RFC7512.
         #[tedge_config(example = "pkcs11:token=my-pkcs11-token;object=my-key")]
         key_uri: Arc<str>,
 
@@ -530,15 +533,21 @@ define_tedge_config! {
             #[tedge_config(example = "123456", default(value = "123456"))]
             pin: Arc<str>,
 
-            /// A URI of the token/object to be used by tedge-p11-server.
+            /// A PKCS #11 URI limiting the tokens and keys that tedge-p11-server can use.
             ///
-            /// If set, tedge-p11-server will by default use this URI to select a key for signing if a client does not
-            /// provide its URI in the request. If the client provides the URI, then the attributes of this server URI
-            /// will be used as a base onto which client-provided URI attributes will be appended, potentially limiting
-            /// the scope of keys or tokens that can be used by the clients.
+            /// The `tedge hsm` init, create-key, delete-key and change-pin commands, and reading the public key (e.g. by
+            /// `tedge cert create-csr`), can only use the token or key selected by this URI. Attributes missing from the
+            /// requested URI are taken from this URI, and a request setting another value for an attribute fails. If this
+            /// URI selects a key (has `object` or `id` attributes), only that key can be used, so commands using other keys
+            /// or the whole token (like change-pin) fail; to use them, set this to a URI of the token. If unset, these
+            /// commands can be used with all tokens.
             ///
-            /// For example, if `cryptoki.uri=pkcs11:token=token1` and `device.key_uri=pkcs11:token2;object=key1`,
-            /// `tedge-p11-server` will use URI `pkcs11:token1;object=key1`.
+            /// For signing, the attributes of this URI take precedence over those of `device.key_uri`. For example, if
+            /// `cryptoki.uri=pkcs11:token=token1` and `device.key_uri=pkcs11:token=token2;object=key1`, tedge-p11-server
+            /// uses the URI `pkcs11:token=token1;object=key1`.
+            ///
+            /// The `tedge hsm` list-tokens command, and list-keys with a URI, are unaffected by this option. list-keys
+            /// without a URI lists the keys matching this URI.
             ///
             /// For more information about PKCS11 URIs, see RFC7512.
 
@@ -659,9 +668,12 @@ define_tedge_config! {
             #[tedge_config(example = "/etc/tedge/device-certs/tedge.csr", default(from_key = "device.csr_path"))]
             csr_path: AbsolutePath,
 
-            /// A PKCS#11 URI of the private key.
+            /// A PKCS #11 URI of the private key.
             ///
-            /// See RFC #7512.
+            /// If cryptoki is enabled (`cryptoki.mode` isn't `off`) a keypair selected by this option will be used to
+            /// connect to the cloud instead of `device.key_path`.
+            ///
+            /// For more information about PKCS #11 URIs, see RFC7512.
             #[tedge_config(example = "pkcs11:token=my-pkcs11-token;object=my-key")]
             key_uri: Arc<str>,
 
@@ -938,9 +950,12 @@ define_tedge_config! {
             #[tedge_config(example = "/etc/tedge/device-certs/tedge.csr", default(from_key = "device.csr_path"))]
             csr_path: AbsolutePath,
 
-            /// A PKCS#11 URI of the private key.
+            /// A PKCS #11 URI of the private key.
             ///
-            /// See RFC #7512.
+            /// If cryptoki is enabled (`cryptoki.mode` isn't `off`) a keypair selected by this option will be used to
+            /// connect to the cloud instead of `device.key_path`.
+            ///
+            /// For more information about PKCS #11 URIs, see RFC7512.
             #[tedge_config(example = "pkcs11:token=my-pkcs11-token;object=my-key")]
             key_uri: Arc<str>,
 
@@ -1043,9 +1058,12 @@ define_tedge_config! {
             #[tedge_config(example = "/etc/tedge/device-certs/tedge.csr", default(from_key = "device.csr_path"))]
             csr_path: AbsolutePath,
 
-            /// A PKCS#11 URI of the private key.
+            /// A PKCS #11 URI of the private key.
             ///
-            /// See RFC #7512.
+            /// If cryptoki is enabled (`cryptoki.mode` isn't `off`) a keypair selected by this option will be used to
+            /// connect to the cloud instead of `device.key_path`.
+            ///
+            /// For more information about PKCS #11 URIs, see RFC7512.
             #[tedge_config(example = "pkcs11:model=PKCS%2315%20emulated")]
             key_uri: Arc<str>,
 

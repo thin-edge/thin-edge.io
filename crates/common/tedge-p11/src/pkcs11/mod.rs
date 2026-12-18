@@ -137,6 +137,32 @@ pub struct SessionParams {
     pub(crate) uri: Option<String>,
     /// User PIN value when logging in to the token.
     pub(crate) pin: Option<SecretString>,
+    /// How the configured URI is combined with the request URI (see [`Cryptoki::request_uri`]).
+    pub(crate) scope: ConfigUriScope,
+}
+
+/// How the configured `device.cryptoki.uri` is combined with the URI of a request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ConfigUriScope {
+    /// The configured attributes take precedence over the requested ones.
+    ///
+    /// Used for signing, so the server only signs with the configured key.
+    Override,
+    /// The request must stay within the configured URI.
+    ///
+    /// Used for requests where we want to use request URI if available, but
+    /// still apply some restictions based on the configured URI. For example,
+    /// reading a public key and management commands (create/delete key, change
+    /// PIN). The configured URI only fills in attributes missing from the
+    /// request URI. It is an error if the two disagree on any attribute, or if
+    /// the configured URI selects a key and the request doesn't select that
+    /// key.
+    Restrict,
+    /// The configured URI is not used.
+    ///
+    /// Used for requests where we don't mutate the token and want to operate on
+    /// the exact object the caller asks for, e.g listing keys or tokens
+    Ignore,
 }
 
 // oIDs for curves defined here: https://datatracker.ietf.org/doc/html/rfc5480#section-2.1.1.1
@@ -187,6 +213,7 @@ impl TedgeP11Service for Cryptoki {
         let signing_key = self.signing_key_retry(SessionParams {
             uri: request.uri,
             pin: request.pin,
+            scope: ConfigUriScope::Override,
         })?;
         let offered: Vec<_> = request.offered.into_iter().map(|s| s.0).collect();
         let signer = signing_key
@@ -204,6 +231,7 @@ impl TedgeP11Service for Cryptoki {
         let signing_key = self.signing_key_retry(SessionParams {
             uri: request.uri,
             pin: request.pin,
+            scope: ConfigUriScope::Override,
         })?;
         let signature = signing_key.sign(&request.to_sign, request.sigscheme)?;
         Ok(SignResponse(signature))
@@ -214,6 +242,7 @@ impl TedgeP11Service for Cryptoki {
             uri: uri.map(|s| s.to_string()),
             // PIN is not required when reading public objects like public keys
             pin: None,
+            scope: ConfigUriScope::Restrict,
         };
         // No extra context: callers match on the error message, e.g. "Failed to find a key"
         self.retry_after_reinit(None, is_module_failure, || {
@@ -260,9 +289,18 @@ impl TedgeP11Service for Cryptoki {
 
     #[instrument(skip_all)]
     fn list_keys(&self, request: ListKeysRequest) -> anyhow::Result<ListKeysResponse> {
+        // Listing doesn't change anything, so a token requested explicitly is listed even if it
+        // is outside of the configured URI. Without a requested URI, the token of the configured
+        // URI is listed.
+        let scope = if request.uri.is_some() {
+            ConfigUriScope::Ignore
+        } else {
+            ConfigUriScope::Override
+        };
         let params = SessionParams {
             uri: request.uri,
             pin: request.pin,
+            scope,
         };
         let session = self.open_session_ro(&params)?;
 
@@ -330,11 +368,9 @@ impl TedgeP11Service for Cryptoki {
 
     #[instrument(skip_all)]
     fn change_pin(&self, request: ChangePinRequest) -> anyhow::Result<ChangePinResponse> {
-        // Identify the token by its stable URI attributes (token label / serial) rather than a
-        // library-defined slot index, which can be reordered between calls.
-        let uri_attributes = self.request_uri(request.uri.as_deref())?;
-        let wanted_label = uri_attributes.token.as_ref();
-        let wanted_serial = uri_attributes.serial.as_ref();
+        // The token is selected by all attributes of the URI, the same way as in `open_session`,
+        // so a `slot-id` that conflicts with the configured token label doesn't match any token.
+        let uri_attributes = self.request_uri(request.uri.as_deref(), ConfigUriScope::Restrict)?;
 
         // Refresh the slot list so a recently attached/initialized token is visible.
         let _ = self.reinit();
@@ -355,8 +391,7 @@ impl TedgeP11Service for Cryptoki {
                 let Ok(info) = context.get_token_info(*slot) else {
                     return false;
                 };
-                wanted_label.is_none_or(|l| info.label() == l)
-                    && wanted_serial.is_none_or(|s| info.serial_number() == s)
+                token_matches_uri(&uri_attributes, *slot, &info)
             })
             .collect();
 
@@ -441,6 +476,7 @@ impl TedgeP11Service for Cryptoki {
         let params = SessionParams {
             uri: Some(request.uri),
             pin: request.pin,
+            scope: ConfigUriScope::Restrict,
         };
         // Destroying objects requires a read-write session, and private objects require a login;
         // open_session_rw provides both.
@@ -501,6 +537,7 @@ impl TedgeP11Service for Cryptoki {
         let session_params = SessionParams {
             uri: Some(request.uri.to_string()),
             pin: request.pin,
+            scope: ConfigUriScope::Restrict,
         };
         // NOTE: when writing to HSM, session must always be rw
         let session = self.open_session_rw(&session_params)?;
@@ -535,6 +572,17 @@ impl TedgeP11Service for Cryptoki {
             .as_deref()
             .map(|uri| uri::Pkcs11Uri::parse(uri).context("Failed to parse PKCS #11 URI"))
             .transpose()?;
+
+        // Like the other management commands, init can only create the token selected by the
+        // configured URI, i.e. the token must get the configured label.
+        let mut new_token_uri = request
+            .uri
+            .as_deref()
+            .map(|uri| uri::Pkcs11Uri::parse(uri).context("Failed to parse PKCS #11 URI"))
+            .transpose()?
+            .unwrap_or_default();
+        new_token_uri.token = Some(label.as_str().into());
+        ensure_within_config_uri(&new_token_uri, &self.config_uri()?)?;
 
         // A usable token that already carries the requested label; used for idempotent re-runs.
         let usable_with_label = || {
@@ -869,10 +917,7 @@ impl Cryptoki {
         params: &'a SessionParams,
         session_type: CryptokiSessionType,
     ) -> anyhow::Result<CryptokiSession<'a>> {
-        let uri_attributes = self.request_uri(params.uri.as_deref())?;
-
-        let wanted_label = uri_attributes.token.as_ref();
-        let wanted_serial = uri_attributes.serial.as_ref();
+        let uri_attributes = self.request_uri(params.uri.as_deref(), params.scope)?;
 
         let context = match self.context.lock() {
             Ok(c) => c,
@@ -893,14 +938,11 @@ impl Cryptoki {
             .collect();
         let tokens = tokens?;
 
-        // if token/serial attributes are passed, find a token that has these attributes, otherwise any token will do
+        // if slot-id/token/serial attributes are passed, find a token that has these attributes, otherwise any token will do
         let mut tokens = slots_with_tokens
             .into_iter()
             .zip(tokens)
-            .filter(|(_, t)| wanted_label.is_none() || wanted_label.is_some_and(|l| t.label() == l))
-            .filter(|(_, t)| {
-                wanted_serial.is_none() || wanted_serial.is_some_and(|s| t.serial_number() == s)
-            });
+            .filter(|(slot, t)| token_matches_uri(&uri_attributes, *slot, t));
         let (slot, _) = tokens
             .next()
             .context("Didn't find a slot to use. The device may be disconnected.")?;
@@ -982,25 +1024,46 @@ impl Cryptoki {
             .collect()
     }
 
+    /// Combines the configured URI with the one from a request, as selected by `scope`.
+    ///
+    /// A request that doesn't stay within the configured URI in [`ConfigUriScope::Restrict`]
+    /// fails with a "key not found" error.
     fn request_uri<'a>(
         &'a self,
         request_uri: Option<&'a str>,
+        scope: ConfigUriScope,
     ) -> anyhow::Result<uri::Pkcs11Uri<'a>> {
-        let mut config_uri = self
-            .config
-            .uri
-            .as_deref()
-            .map(|u| uri::Pkcs11Uri::parse(u).context("Failed to parse config PKCS#11 URI"))
-            .transpose()?
-            .unwrap_or_default();
-
         let request_uri = request_uri
             .map(|uri| uri::Pkcs11Uri::parse(uri).context("Failed to parse PKCS #11 URI"))
             .transpose()?
             .unwrap_or_default();
 
-        config_uri.append_attributes(request_uri);
-        Ok(config_uri)
+        match scope {
+            ConfigUriScope::Ignore => Ok(request_uri),
+            ConfigUriScope::Override => {
+                let mut config_uri = self.config_uri()?;
+                config_uri.append_attributes(request_uri);
+                Ok(config_uri)
+            }
+            ConfigUriScope::Restrict => {
+                let config_uri = self.config_uri()?;
+                ensure_within_config_uri(&request_uri, &config_uri)?;
+                let mut request_uri = request_uri;
+                request_uri.append_attributes(config_uri);
+                Ok(request_uri)
+            }
+        }
+    }
+
+    /// The configured `device.cryptoki.uri`, or an empty URI if it isn't set.
+    fn config_uri(&self) -> anyhow::Result<uri::Pkcs11Uri<'_>> {
+        Ok(self
+            .config
+            .uri
+            .as_deref()
+            .map(|u| uri::Pkcs11Uri::parse(u).context("Failed to parse config PKCS#11 URI"))
+            .transpose()?
+            .unwrap_or_default())
     }
 }
 
@@ -1433,6 +1496,29 @@ fn export_slot_uri(slot: Slot, token_info: &TokenInfo) -> String {
             slot.id()
         )
     }
+}
+
+/// Fails if a request selects something the configured `device.cryptoki.uri` doesn't allow.
+///
+/// If the configured URI selects a key, only that key can be used, so requests for other keys or
+/// for the token itself (e.g. changing its PIN) are rejected.
+fn ensure_within_config_uri(
+    request: &uri::Pkcs11Uri,
+    config: &uri::Pkcs11Uri,
+) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        !request.misses_key_attributes_of(config),
+        "Failed to find a key: the request conflicts with the configured device.cryptoki.uri, \
+         which selects a single key. Only that key can be used. To use other keys or manage the \
+         token, set device.cryptoki.uri to a URI of the token, without `object` and `id` \
+         attributes"
+    );
+    anyhow::ensure!(
+        !request.conflicts_with(config),
+        "Failed to find a key: the requested URI conflicts with the configured \
+         device.cryptoki.uri"
+    );
+    Ok(())
 }
 
 /// Whether a slot and the token it holds match the attributes given in a PKCS #11 URI.

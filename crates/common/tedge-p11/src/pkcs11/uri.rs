@@ -131,6 +131,60 @@ impl<'a> Pkcs11Uri<'a> {
             }
         }
     }
+
+    /// Whether `self` and `other` give different values for any attribute both of them have.
+    ///
+    /// Attributes present in only one of the URIs don't conflict. The PIN is not an attribute
+    /// identifying a slot/token/key, so it is ignored.
+    pub fn conflicts_with(&self, config: &Self) -> bool {
+        fn differs<T: PartialEq>(a: &Option<T>, b: &Option<T>) -> bool {
+            matches!((a, b), (Some(a), Some(b)) if a != b)
+        }
+
+        differs(&self.token, &config.token)
+            || differs(&self.serial, &config.serial)
+            || differs(&self.id, &config.id)
+            || differs(&self.object, &config.object)
+            || differs(&self.slot_id, &config.slot_id)
+            || self
+                .other
+                .iter()
+                .any(|(k, v)| config.other.get(k).is_some_and(|o| o != v))
+    }
+
+    /// Whether `config` selects a key by an attribute (`object` or `id`) that `self` doesn't have.
+    ///
+    /// Such a request selects another key or the whole token rather than the key of `config`,
+    /// even if it doesn't [conflict](Self::conflicts_with) with any attribute of `config`.
+    pub fn misses_key_attributes_of(&self, config: &Self) -> bool {
+        (config.object.is_some() && self.object.is_none())
+            || (config.id.is_some() && self.id.is_none())
+    }
+
+    /// Check if a PKCS11 URIs matches the other URI.
+    ///
+    /// A PKCS11 URI can identify slots, tokens and keys depending on which attributes are present.
+    /// A URI can be used to query for these entities and valid responses are any slots/tokens/keys
+    /// whose attributes are equal to query attributes, or have any value if the query doesn't
+    /// specify the attribute.
+    ///
+    /// Attributes like pin-value that don't identify a slot/token/key don't count.
+    ///
+    /// The slot id is only compared when both URIs carry it, because URIs exported by
+    /// tedge-p11-server identify tokens by label and serial and never include a slot id.
+    pub fn matches(&self, other: &Self) -> bool {
+        let matching_slot = match (self.slot_id, other.slot_id) {
+            (Some(wanted), Some(actual)) => wanted == actual,
+            _ => true,
+        };
+        let matching_token = (self.token.is_none() || self.token == other.token)
+            && (self.serial.is_none() || self.serial == other.serial)
+            && matching_slot;
+        let matching_object = (self.object.is_none() || self.object == other.object)
+            && (self.id.is_none() || self.id == other.id);
+
+        matching_token && matching_object
+    }
 }
 
 const PKCS11_ASCII_SET: &percent_encoding::AsciiSet =
@@ -268,6 +322,34 @@ mod tests {
     }
 
     #[test]
+    fn detects_conflicting_attributes() {
+        let parse = |s| Pkcs11Uri::parse(s).unwrap();
+
+        assert!(parse("pkcs11:token=a").conflicts_with(&parse("pkcs11:token=b")));
+        assert!(parse("pkcs11:slot-id=1").conflicts_with(&parse("pkcs11:slot-id=2")));
+        assert!(parse("pkcs11:model=a").conflicts_with(&parse("pkcs11:model=b")));
+        assert!(!parse("pkcs11:token=a").conflicts_with(&parse("pkcs11:token=a;serial=1")));
+        assert!(!parse("pkcs11:token=a").conflicts_with(&parse("pkcs11:serial=1")));
+        assert!(!parse("pkcs11:").conflicts_with(&parse("pkcs11:token=a")));
+    }
+
+    #[test]
+    fn request_without_key_misses_key_attributes_of_config_naming_a_key() {
+        let parse = |s| Pkcs11Uri::parse(s).unwrap();
+
+        // `tedge cert create-csr` with `device.key_uri` unset sends no URI
+        assert!(parse("pkcs11:").misses_key_attributes_of(&parse("pkcs11:object=k")));
+        // `tedge hsm change-pin "pkcs11:token=token2"` sends a token URI
+        assert!(parse("pkcs11:token=t").misses_key_attributes_of(&parse("pkcs11:token=t;id=%01")));
+        assert!(
+            !parse("pkcs11:token=t;object=k").misses_key_attributes_of(&parse("pkcs11:object=k"))
+        );
+        // a configured token URI doesn't restrict the keys of the token
+        assert!(!parse("pkcs11:").misses_key_attributes_of(&parse("pkcs11:token=t")));
+        assert!(!parse("pkcs11:token=t").misses_key_attributes_of(&parse("pkcs11:token=t")));
+    }
+
+    #[test]
     fn parses_pin_value() {
         let uri = Pkcs11Uri::parse(
             "pkcs11:token=Software%20PKCS%2311%20softtoken;
@@ -276,5 +358,60 @@ mod tests {
         )
         .unwrap();
         assert_eq!(uri.pin_value.unwrap().expose(), "the-pin");
+    }
+
+    fn matches(filter: &str, uri: &str) -> bool {
+        Pkcs11Uri::parse(filter)
+            .unwrap()
+            .matches(&Pkcs11Uri::parse(uri).unwrap())
+    }
+
+    #[test]
+    fn empty_filter_matches_anything() {
+        assert!(matches(
+            "pkcs11:",
+            "pkcs11:token=t1;serial=s1;object=k1;id=%01"
+        ));
+        assert!(matches("pkcs11:", "pkcs11:"));
+    }
+
+    #[test]
+    fn matches_on_equal_identifying_attributes() {
+        let key = "pkcs11:model=m;serial=s1;token=t1;id=%01;object=k1";
+        assert!(matches("pkcs11:token=t1", key));
+        assert!(matches("pkcs11:serial=s1", key));
+        assert!(matches("pkcs11:token=t1;object=k1", key));
+        assert!(matches("pkcs11:token=t1;id=%01", key));
+        assert!(matches("pkcs11:token=t1;serial=s1;object=k1;id=%01", key));
+    }
+
+    #[test]
+    fn does_not_match_on_different_identifying_attributes() {
+        let key = "pkcs11:serial=s1;token=t1;id=%01;object=k1";
+        assert!(!matches("pkcs11:token=t2", key));
+        assert!(!matches("pkcs11:serial=s2", key));
+        assert!(!matches("pkcs11:token=t1;object=k2", key));
+        assert!(!matches("pkcs11:token=t1;id=%02", key));
+    }
+
+    #[test]
+    fn attribute_missing_from_matched_uri_does_not_match() {
+        assert!(!matches("pkcs11:token=t1;object=k1", "pkcs11:token=t1"));
+    }
+
+    #[test]
+    fn non_identifying_attributes_are_ignored() {
+        assert!(matches(
+            "pkcs11:token=t1;model=other?pin-value=1234",
+            "pkcs11:model=m;token=t1"
+        ));
+    }
+
+    #[test]
+    fn slot_id_is_only_compared_when_both_uris_have_it() {
+        assert!(matches("pkcs11:slot-id=1", "pkcs11:token=t1"));
+        assert!(matches("pkcs11:token=t1", "pkcs11:slot-id=1;token=t1"));
+        assert!(matches("pkcs11:slot-id=1", "pkcs11:slot-id=1;token=t1"));
+        assert!(!matches("pkcs11:slot-id=1", "pkcs11:slot-id=2;token=t1"));
     }
 }
