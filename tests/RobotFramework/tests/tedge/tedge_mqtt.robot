@@ -57,6 +57,16 @@ receiving binary payload with tedge mqtt
     ${messages}=    Execute Command    tedge mqtt sub --base64 te/device/main///m/ --count 1
     Should Contain    ${messages}    eyAidGVtcGVyYXR1cmUiOiAzMC4yLCAiaHVtaWRpdHkiOiAyMyB9
 
+binary payload ending with zero bytes is published and received unchanged
+    Execute Command    cmd=tedge mqtt pub -r --base64 nulprobe/two QUIAAA==
+    ${messages}=    Execute Command    tedge mqtt sub --base64 nulprobe/two --count 1
+    Should Contain    ${messages}    [nulprobe/two] QUIAAA==
+
+binary payload of a single zero byte is not emptied
+    Execute Command    cmd=tedge mqtt pub -r --base64 nulprobe/min AA==
+    ${messages}=    Execute Command    tedge mqtt sub --base64 nulprobe/min --count 1
+    Should Contain    ${messages}    [nulprobe/min] AA==
+
 tedge mqtt sub subscribe with given QoS
     # The QoS of Payload Messages sent in response to a Subscription
     # MUST be the minimum of the QoS of the originally published message

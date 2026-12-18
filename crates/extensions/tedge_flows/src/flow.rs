@@ -767,6 +767,23 @@ mod tests {
         assert_eq!(messages[1].topic, "te/other");
     }
 
+    #[test]
+    fn flow_input_keeps_trailing_null_char() {
+        let topic = Topic::new_unchecked("binary/in");
+        let message = Message::from(MqttMessage::new(&topic, &b"AB\0"[..]));
+
+        assert_eq!(message.payload, b"AB\0");
+    }
+
+    #[test]
+    fn flow_output_keeps_trailing_null_char() {
+        let message = Message::new("binary/out", &b"AB\0"[..]);
+
+        let mqtt_message = MqttMessage::try_from(message).unwrap();
+
+        assert_eq!(mqtt_message.payload_bytes(), b"AB\0");
+    }
+
     /// A malformed message and a valid message for the same not-yet-registered entity are
     /// both cached, then replayed together in a single batch when the entity is born. The
     /// malformed message must yield an error WITHOUT discarding the valid message batched

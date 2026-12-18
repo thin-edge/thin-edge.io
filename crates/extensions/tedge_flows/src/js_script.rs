@@ -216,7 +216,7 @@ export function onMessage(message, context) {
     const { topic = "topic/not/set" } = context.config
     const td = new globalThis.TextDecoder()
     let groups = message.topic.split( '/')
-    let data = td.decode(message.payload).split(':')
+    let data = td.decode(message.payload).replace(/\0$/, '').split(':')
 
     let group = groups[2]
 	let measurement = groups[3]
@@ -238,7 +238,7 @@ export function onMessage(message, context) {
 
         let input = Message::new(
             "collectd/h/memory/percent-used",
-            "1748440192.104:19.9289468288182",
+            "1748440192.104:19.9289468288182\0",
         );
         let output = Message::new(
             "te/device/main///m/collectd",

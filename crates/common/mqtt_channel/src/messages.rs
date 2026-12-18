@@ -157,13 +157,8 @@ impl Display for DebugPayload {
 }
 
 impl DebugPayload {
-    /// Remove any trailing null char
     fn new(payload: impl Into<Vec<u8>>) -> Self {
-        let mut payload = payload.into();
-        if payload.ends_with(b"\0") {
-            payload.pop();
-        };
-        DebugPayload(payload)
+        DebugPayload(payload.into())
     }
 
     /// The payload string (unless this payload is not UTF8)
@@ -245,7 +240,7 @@ impl MqttMessage {
         self.payload.as_str()
     }
 
-    /// The bytes of the payload (except any trailing null char)
+    /// The bytes of the payload
     pub fn payload_bytes(&self) -> &[u8] {
         self.payload.as_bytes()
     }
@@ -305,19 +300,84 @@ mod tests {
     use super::*;
 
     #[test]
-    fn check_null_terminated_messages() {
-        let topic = Topic::new("trimmed").unwrap();
-        let message = MqttMessage::new(&topic, &b"123\0"[..]);
+    fn payload_bytes_keep_trailing_null_chars() {
+        let topic = Topic::new("binary").unwrap();
+        let message = MqttMessage::new(&topic, &b"AB\0\0"[..]);
 
-        assert_eq!(message.payload_bytes(), b"123");
+        assert_eq!(message.payload_bytes(), b"AB\0\0");
     }
 
     #[test]
-    fn payload_bytes_removes_only_last_null_char() {
-        let topic = Topic::new("trimmed").unwrap();
-        let message = MqttMessage::new(&topic, &b"123\0\0"[..]);
+    fn single_null_char_payload_is_not_emptied() {
+        let topic = Topic::new("binary").unwrap();
+        let message = MqttMessage::new(&topic, &b"\0"[..]);
 
-        assert_eq!(message.payload_bytes(), b"123\0");
+        assert_eq!(message.payload_bytes(), b"\0");
+    }
+
+    #[test]
+    fn received_payload_keeps_trailing_null_char() {
+        let publish = Publish::new("binary", QoS::AtLeastOnce, &b"ABC\0"[..]);
+        let message = MqttMessage::from(publish);
+
+        assert_eq!(message.payload_bytes(), b"ABC\0");
+    }
+
+    #[test]
+    fn published_payload_keeps_trailing_null_char() {
+        let topic = Topic::new("binary").unwrap();
+        let publish = Publish::from(MqttMessage::new(&topic, &b"ABC\0"[..]));
+
+        assert_eq!(&publish.payload[..], b"ABC\0");
+    }
+
+    #[test]
+    fn split_payload_keeps_trailing_null_char() {
+        let topic = Topic::new("binary").unwrap();
+        let (_, payload) = MqttMessage::new(&topic, &b"ABC\0"[..]).split();
+
+        assert_eq!(payload, b"ABC\0");
+    }
+
+    #[test]
+    fn payload_built_from_bytes_keeps_trailing_null_char() {
+        let payload = DebugPayload::from(b"ABC\0".to_vec());
+
+        assert_eq!(payload.as_bytes(), b"ABC\0");
+    }
+
+    #[test]
+    fn payload_built_from_string_keeps_trailing_null_char() {
+        let payload = DebugPayload::from("ABC\0".to_string());
+
+        assert_eq!(payload.as_bytes(), b"ABC\0");
+    }
+
+    #[test]
+    fn payload_deserialized_from_bytes_keeps_trailing_null_char() {
+        let bytes = serde::de::value::BytesDeserializer::<serde::de::value::Error>::new(b"ABC\0");
+        let payload = DebugPayload::deserialize(bytes).unwrap();
+
+        assert_eq!(payload.as_bytes(), b"ABC\0");
+    }
+
+    #[test]
+    fn payload_str_keeps_trailing_null_char() {
+        let topic = Topic::new("text").unwrap();
+        let message = MqttMessage::new(&topic, &b"123\0"[..]);
+
+        assert_eq!(message.payload_str().unwrap(), "123\0");
+    }
+
+    #[test]
+    fn serialized_message_keeps_trailing_null_char() {
+        let topic = Topic::new("binary").unwrap();
+        let message = MqttMessage::new(&topic, &b"AB\0"[..]);
+
+        let json = serde_json::to_string(&message).unwrap();
+        let restored: MqttMessage = serde_json::from_str(&json).unwrap();
+
+        assert_eq!(restored.payload_bytes(), b"AB\0");
     }
 
     #[test]

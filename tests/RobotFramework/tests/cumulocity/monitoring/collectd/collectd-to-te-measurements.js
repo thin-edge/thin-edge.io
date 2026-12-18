@@ -4,7 +4,9 @@ const utf8 = new TextDecoder();
 
 export function onMessage(message) {
   let groups = message.topic.split("/");
-  let data = utf8.decode(message.payload).split(":");
+  // Collectd ends each payload with a null char, following the C convention
+  let text = utf8.decode(message.payload).replace(/\0$/, "");
+  let data = text.split(":");
 
   if (groups.length < 4) {
     throw new Error("Not a collectd topic");

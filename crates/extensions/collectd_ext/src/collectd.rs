@@ -67,6 +67,10 @@ impl CollectdMessage {
             CollectdError::NonUTF8MeasurementPayload(mqtt_message.payload_bytes().into())
         })?;
 
+        // Collectd ends each payload with a null char, following the C
+        // convention
+        let payload = payload.strip_suffix('\0').unwrap_or(payload);
+
         let collectd_payload = CollectdPayload::parse_from(payload)
             .map_err(|err| CollectdError::InvalidMeasurementPayload(topic.into(), err))?;
 
