@@ -95,10 +95,32 @@ pub enum FlowInput {
     },
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub enum FlowOutput {
-    Mqtt { topic: Option<Topic> },
-    File { path: Utf8PathBuf },
+    Mqtt {
+        topic: Option<Topic>,
+    },
+    File {
+        path: Utf8PathBuf,
+        format: FileOutputFormat,
+    },
+    /// Messages are written to the file of the directory named by each message
+    Directory {
+        dir: Utf8PathBuf,
+        format: FileOutputFormat,
+    },
+}
+
+/// How messages are written to an output file
+#[derive(Clone, Copy, Debug, Default, serde::Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum FileOutputFormat {
+    /// Appends each message to the file as a line of text: `[topic] payload`
+    #[default]
+    Lines,
+
+    /// Replaces the content of the file with the message payload bytes
+    Bytes,
 }
 
 /// The final outcome of a sequence of transformations applied by a flow to a message
@@ -130,6 +152,16 @@ pub struct Message {
     pub payload: Vec<u8>,
     pub timestamp: Option<SystemTime>,
     pub transport: Option<Transport>,
+    /// The file where the message is written, when the flow output is a directory
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<MessageFile>,
+}
+
+/// File properties of a message
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize, Eq, PartialEq, Hash)]
+pub struct MessageFile {
+    /// Path of the file, relative to the directory of the file output
+    pub name: String,
 }
 
 #[derive(Clone, serde::Deserialize, serde::Serialize, Eq, PartialEq)]
@@ -576,6 +608,18 @@ impl Message {
             payload: payload.into(),
             timestamp: None,
             transport: None,
+            file: None,
+        }
+    }
+
+    /// Builds a message from this one with a new topic and payload,
+    /// keeping the file where the message is written when the flow output is a directory.
+    ///
+    /// Builtin steps use it to transform a message, so a flow keeps writing to the file chosen by a previous step.
+    pub fn derive(&self, topic: impl ToString, payload: impl Into<Vec<u8>>) -> Self {
+        Message {
+            file: self.file.clone(),
+            ..Message::new(topic, payload)
         }
     }
 
@@ -589,6 +633,7 @@ impl Message {
             payload: payload.into(),
             timestamp: Some(timestamp),
             transport: None,
+            file: None,
         }
     }
 
@@ -659,6 +704,7 @@ impl From<MqttMessage> for Message {
             payload,
             timestamp: None,
             transport: Some(transport),
+            file: None,
         }
     }
 }

@@ -1,3 +1,4 @@
+use camino::Utf8Path;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -740,6 +741,404 @@ async fn onstartup_before_onmessage_in_two_step_flow() {
     let _ = actor_handle.await;
 }
 
+#[tokio::test]
+async fn bytes_file_output_writes_the_binary_payload_of_the_last_message() {
+    let config_dir = create_test_flow_dir();
+    let output_file = utf8_dir(&config_dir).join("output.bin");
+    std::fs::write(&output_file, "previous content\n").expect("Failed to write file");
+
+    write_file(
+        &config_dir,
+        "binary.js",
+        r#"
+        export function onMessage(message, config) {
+            return [
+                { topic: "test/output", payload: new Uint8Array([0x01, 0x02]) },
+                { topic: "test/output", payload: new Uint8Array([0x00, 0xff, 0x0a, 0xc3]) },
+            ];
+        }
+    "#,
+    );
+
+    write_file(
+        &config_dir,
+        "binary.toml",
+        &format!(
+            r#"
+        input.mqtt.topics = ["test/input"]
+
+        [[steps]]
+        script = "binary.js"
+
+        [output.file]
+        path = "{output_file}"
+        format = "bytes"
+    "#
+        ),
+    );
+
+    let captured_messages = CapturedMessages::default();
+    let mut mqtt = MockMqtt::new(captured_messages.clone());
+    let actor_handle = spawn_flows_actor(&config_dir, &mut mqtt).await;
+
+    mqtt.publish("test/input", "hello").await;
+
+    let expected = vec![0x00, 0xff, 0x0a, 0xc3];
+    let content = wait_for_file_content(&output_file, &expected).await;
+
+    assert_eq!(
+        content, expected,
+        "The file content should be replaced by the payload bytes of the last message"
+    );
+
+    actor_handle.abort();
+    let _ = actor_handle.await;
+}
+
+#[tokio::test]
+async fn bytes_file_output_write_failure_does_not_stop_other_flows() {
+    let config_dir = create_test_flow_dir();
+    let missing_dir_file = utf8_dir(&config_dir).join("missing-dir").join("output.bin");
+    let output_file = utf8_dir(&config_dir).join("output.bin");
+
+    write_file(
+        &config_dir,
+        "broken.toml",
+        &format!(
+            r#"
+        input.mqtt.topics = ["test/broken"]
+
+        [output.file]
+        path = "{missing_dir_file}"
+        format = "bytes"
+    "#
+        ),
+    );
+
+    write_file(
+        &config_dir,
+        "working.toml",
+        &format!(
+            r#"
+        input.mqtt.topics = ["test/working"]
+
+        [output.file]
+        path = "{output_file}"
+        format = "bytes"
+    "#
+        ),
+    );
+
+    let captured_messages = CapturedMessages::default();
+    let mut mqtt = MockMqtt::new(captured_messages.clone());
+    let actor_handle = spawn_flows_actor(&config_dir, &mut mqtt).await;
+
+    assert!(
+        wait_for_flow_status(&captured_messages, "broken.toml", "enabled").await,
+        "The flow writing to a missing directory should be loaded"
+    );
+
+    mqtt.publish("test/broken", "first").await;
+    mqtt.publish("test/working", "second").await;
+
+    let content = wait_for_file_content(&output_file, b"second").await;
+
+    assert_eq!(
+        content, b"second",
+        "A flow should still write its output after another flow failed to write its own"
+    );
+    assert!(
+        !actor_handle.is_finished(),
+        "The flows actor should keep running after a write failure"
+    );
+
+    actor_handle.abort();
+    let _ = actor_handle.await;
+}
+
+#[tokio::test]
+async fn bytes_file_output_is_untouched_when_a_step_returns_no_messages() {
+    let config_dir = create_test_flow_dir();
+    let export_file = utf8_dir(&config_dir).join("export.bin");
+    let barrier_file = utf8_dir(&config_dir).join("barrier.bin");
+    std::fs::write(&export_file, "previous export").expect("Failed to write file");
+
+    write_file(
+        &config_dir,
+        "aggregate.js",
+        r#"
+        export function onMessage(message, config) {
+            return [];
+        }
+    "#,
+    );
+
+    write_file(
+        &config_dir,
+        "export.toml",
+        &format!(
+            r#"
+        input.mqtt.topics = ["test/export"]
+
+        [[steps]]
+        script = "aggregate.js"
+
+        [output.file]
+        path = "{export_file}"
+        format = "bytes"
+    "#
+        ),
+    );
+
+    write_file(
+        &config_dir,
+        "barrier.toml",
+        &format!(
+            r#"
+        input.mqtt.topics = ["test/barrier"]
+
+        [output.file]
+        path = "{barrier_file}"
+        format = "bytes"
+    "#
+        ),
+    );
+
+    let captured_messages = CapturedMessages::default();
+    let mut mqtt = MockMqtt::new(captured_messages.clone());
+    let actor_handle = spawn_flows_actor(&config_dir, &mut mqtt).await;
+
+    mqtt.publish("test/export", "measurement").await;
+    // Messages are processed in order, so once the barrier file is written,
+    // the message sent to the export flow has been processed too
+    mqtt.publish("test/barrier", "done").await;
+    let barrier = wait_for_file_content(&barrier_file, b"done").await;
+    assert_eq!(barrier, b"done", "The barrier flow should write its output");
+
+    let content = tokio::fs::read(&export_file).await.unwrap();
+    assert_eq!(
+        content, b"previous export",
+        "The file should be left untouched when a step returns no messages"
+    );
+
+    actor_handle.abort();
+    let _ = actor_handle.await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn bytes_file_output_does_not_follow_a_symbolic_link() {
+    let config_dir = create_test_flow_dir();
+    let target_file = utf8_dir(&config_dir).join("target.bin");
+    let link_file = utf8_dir(&config_dir).join("link.bin");
+    let barrier_file = utf8_dir(&config_dir).join("barrier.bin");
+    std::fs::write(&target_file, "previous content").expect("Failed to write file");
+    std::os::unix::fs::symlink(&target_file, &link_file).expect("Failed to create link");
+
+    for (name, topic, path) in [
+        ("export.toml", "test/export", &link_file),
+        ("barrier.toml", "test/barrier", &barrier_file),
+    ] {
+        write_file(
+            &config_dir,
+            name,
+            &format!(
+                r#"
+        input.mqtt.topics = ["{topic}"]
+
+        [output.file]
+        path = "{path}"
+        format = "bytes"
+    "#
+            ),
+        );
+    }
+
+    let captured_messages = CapturedMessages::default();
+    let mut mqtt = MockMqtt::new(captured_messages.clone());
+    let actor_handle = spawn_flows_actor(&config_dir, &mut mqtt).await;
+
+    mqtt.publish("test/export", "new content").await;
+    // Messages are processed in order, so once the barrier file is written,
+    // the message sent to the export flow has been processed too
+    mqtt.publish("test/barrier", "done").await;
+    let barrier = wait_for_file_content(&barrier_file, b"done").await;
+    assert_eq!(barrier, b"done", "The barrier flow should write its output");
+
+    assert_eq!(
+        tokio::fs::read(&target_file).await.unwrap(),
+        b"previous content",
+        "The target of a symbolic link should not be written"
+    );
+    assert!(
+        tokio::fs::symlink_metadata(&link_file)
+            .await
+            .unwrap()
+            .is_symlink(),
+        "The symbolic link should not be replaced"
+    );
+
+    actor_handle.abort();
+    let _ = actor_handle.await;
+}
+
+#[tokio::test]
+async fn directory_output_writes_messages_to_the_files_they_name() {
+    let config_dir = create_test_flow_dir();
+    let output_dir = utf8_dir(&config_dir).join("output");
+    std::fs::create_dir(&output_dir).expect("Failed to create directory");
+
+    // Invalid messages come first, so they have been processed once the last file is written
+    write_file(
+        &config_dir,
+        "partition.js",
+        r#"
+        export function onMessage(message, config) {
+            return [
+                { topic: "test/output", payload: "unnamed" },
+                { topic: "test/output", payload: "escaped", file: { name: "../escaped.txt" } },
+                { topic: "test/output", payload: "first", file: { name: "date=2026-09-14/first.txt" } },
+                { topic: "test/output", payload: new Uint8Array([0x00, 0xff]), file: { name: "second.bin" } },
+            ];
+        }
+    "#,
+    );
+
+    write_file(
+        &config_dir,
+        "partition.toml",
+        &format!(
+            r#"
+        input.mqtt.topics = ["test/input"]
+
+        [[steps]]
+        script = "partition.js"
+
+        [output.file]
+        dir = "{output_dir}"
+        format = "bytes"
+    "#
+        ),
+    );
+
+    let captured_messages = CapturedMessages::default();
+    let mut mqtt = MockMqtt::new(captured_messages.clone());
+    let actor_handle = spawn_flows_actor(&config_dir, &mut mqtt).await;
+
+    mqtt.publish("test/input", "hello").await;
+
+    let second = wait_for_file_content(&output_dir.join("second.bin"), &[0x00, 0xff]).await;
+    assert_eq!(second, vec![0x00, 0xff]);
+    assert_eq!(
+        std::fs::read(output_dir.join("date=2026-09-14/first.txt")).unwrap(),
+        b"first"
+    );
+    assert!(
+        !utf8_dir(&config_dir).join("escaped.txt").exists(),
+        "No file should be written outside of the output directory"
+    );
+    let mut entries: Vec<String> = std::fs::read_dir(&output_dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().to_string())
+        .collect();
+    entries.sort();
+    assert_eq!(entries, vec!["date=2026-09-14", "second.bin"]);
+
+    actor_handle.abort();
+    let _ = actor_handle.await;
+}
+
+#[tokio::test]
+async fn directory_output_appends_lines_to_the_files_they_name() {
+    let config_dir = create_test_flow_dir();
+    let output_dir = utf8_dir(&config_dir).join("output");
+    std::fs::create_dir(&output_dir).expect("Failed to create directory");
+
+    write_file(
+        &config_dir,
+        "lines.js",
+        r#"
+        export function onMessage(message, config) {
+            return [{ topic: "test/output", payload: message.payload, file: { name: "logs/events.log" } }];
+        }
+    "#,
+    );
+
+    write_file(
+        &config_dir,
+        "lines.toml",
+        &format!(
+            r#"
+        input.mqtt.topics = ["test/input"]
+
+        [[steps]]
+        script = "lines.js"
+
+        [output.file]
+        dir = "{output_dir}"
+    "#
+        ),
+    );
+
+    let captured_messages = CapturedMessages::default();
+    let mut mqtt = MockMqtt::new(captured_messages.clone());
+    let actor_handle = spawn_flows_actor(&config_dir, &mut mqtt).await;
+
+    mqtt.publish("test/input", "one").await;
+    mqtt.publish("test/input", "two").await;
+
+    let expected = b"[test/output] one\n[test/output] two\n";
+    let content = wait_for_file_content(&output_dir.join("logs/events.log"), expected).await;
+
+    assert_eq!(
+        String::from_utf8_lossy(&content),
+        String::from_utf8_lossy(expected)
+    );
+
+    actor_handle.abort();
+    let _ = actor_handle.await;
+}
+
+/// Waits until the flows actor publishes the given status for a flow, or the timeout expires
+///
+/// Returns true if the status was published
+async fn wait_for_flow_status(
+    captured_messages: &CapturedMessages,
+    flow_file_name: &str,
+    status: &str,
+) -> bool {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !captured_messages.has_flow_status(flow_file_name, status) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .is_ok()
+}
+
+/// Waits until the file holds the expected content, or the timeout expires
+///
+/// Returns the last content read from the file.
+/// The file is polled, as the flows actor gives no signal when it has written a file.
+async fn wait_for_file_content(path: &Utf8Path, expected: &[u8]) -> Vec<u8> {
+    let mut content = vec![];
+    let _ = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            content = tokio::fs::read(path).await.unwrap_or_default();
+            if content == expected {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    content
+}
+
+fn utf8_dir(dir: &TempDir) -> &Utf8Path {
+    Utf8Path::from_path(dir.path()).expect("Temporary paths are valid UTF-8")
+}
+
 fn create_test_flow_dir() -> TempDir {
     tempfile::tempdir().unwrap()
 }
@@ -907,6 +1306,20 @@ impl CapturedMessages {
     pub fn count_topic(&self, topic: &str) -> usize {
         let msgs = self.messages.lock().unwrap();
         msgs.iter().filter(|m| m.topic.name == topic).count()
+    }
+
+    /// Returns true if a status message reports the given status for a flow file
+    pub fn has_flow_status(&self, flow_file_name: &str, status: &str) -> bool {
+        let msgs = self.messages.lock().unwrap();
+        msgs.iter()
+            .filter(|m| m.topic.name.contains("status"))
+            .filter_map(|m| serde_json::from_slice::<serde_json::Value>(m.payload_bytes()).ok())
+            .any(|payload| {
+                payload["flow"]
+                    .as_str()
+                    .is_some_and(|flow| flow.ends_with(flow_file_name))
+                    && payload["status"] == status
+            })
     }
 
     pub fn retain(&self, predicate: impl Fn(&MqttMessage) -> bool) -> &Self {

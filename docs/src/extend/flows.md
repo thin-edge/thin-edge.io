@@ -9,7 +9,7 @@ This tutorial walks through how to write your own custom logic using %%te%% flow
 
 ## Overview {#overview}
 
-A **flow** is a small piece of logic that runs inside one of %%te%%'s mappers. Each flow is triggered by an input source — such as incoming MQTT messages, a file, or output from a process — processes the data using a JavaScript function, and optionally produces output — for example, publishing to the local MQTT broker or appending to a file.
+A **flow** is a small piece of logic that runs inside one of %%te%%'s mappers. Each flow is triggered by an input source — such as incoming MQTT messages, a file, or output from a process — processes the data using a JavaScript function, and optionally produces output — for example, publishing to the local MQTT broker or writing to a file.
 
 Flows are well-suited for use-cases like:
 
@@ -55,7 +55,7 @@ JavaScript steps export one or more handler functions that the runtime calls as 
 | `onInterval(time, context)` | At a fixed interval | Aggregation, periodic reporting, rate checks |
 | `onStartup(time, context)` | When the flow is first loaded | Initialization |
 
-Each handler returns an array of output messages. Return an empty array (`[]`) to emit nothing. Where each message is sent — MQTT topic or file — is determined by the flow's output connector configuration.
+Each handler returns an array of output messages. Return an empty array (`[]`) to emit nothing. Where each message is sent — MQTT topic or file — is determined by the flow's output connector configuration. When the output is a directory, the `file.name` property of each message selects the file of that directory (see [output connectors](../references/mappers/flows.md#output-connectors)).
 
 The `message` object provides:
 - `message.topic` — source topic (an MQTT topic, file path, or process name depending on the input connector)
