@@ -57,6 +57,8 @@ pub struct GenericCommandState {
     pub status: String,
     pub payload: Value,
     invoking_command_topic: Option<String>,
+    #[serde(default = "crate::workflow::default_entity_data")]
+    entity_data: Value,
 }
 
 /// Update for a command state
@@ -83,6 +85,7 @@ impl GenericCommandState {
             status,
             payload,
             invoking_command_topic,
+            entity_data: json!({}),
         }
     }
 
@@ -114,6 +117,7 @@ impl GenericCommandState {
             status,
             payload,
             invoking_command_topic: Some(invoking_command_topic.name),
+            entity_data: json!({}),
         }
     }
 
@@ -136,6 +140,7 @@ impl GenericCommandState {
             status,
             payload,
             invoking_command_topic,
+            entity_data: json!({}),
         })
     }
 
@@ -230,6 +235,18 @@ impl GenericCommandState {
 
     pub fn set_workflow_version(&mut self, version: &str) {
         self.set_key_value(OP_WORKFLOW_VERSION_KEY, version)
+    }
+
+    /// The data of the entity this command targets, as read with `${.entity}`
+    pub fn entity_data(&self) -> &Value {
+        &self.entity_data
+    }
+
+    pub fn with_entity_data(self, entity_data: Value) -> Self {
+        GenericCommandState {
+            entity_data,
+            ..self
+        }
     }
 
     /// Update the command state with the outcome of a script
@@ -716,6 +733,7 @@ mod tests {
                     }
                 }),
                 invoking_command_topic: None,
+                entity_data: json!({}),
             }
         );
 
@@ -733,6 +751,7 @@ mod tests {
                     }
                 }),
                 invoking_command_topic: None,
+                entity_data: json!({}),
             }
         );
 
@@ -751,6 +770,7 @@ mod tests {
                     }
                 }),
                 invoking_command_topic: None,
+                entity_data: json!({}),
             }
         );
     }
@@ -779,6 +799,7 @@ mod tests {
                     }
                 }),
                 invoking_command_topic: Some("te/device/main///cmd/make_it/456".to_string()),
+                entity_data: json!({}),
             }
         );
     }
@@ -811,6 +832,7 @@ mod tests {
                 invoking_command_topic: Some(
                     "te/device/main///cmd/parent/sub:grand-parent:456".to_string()
                 ),
+                entity_data: json!({}),
             }
         );
     }
