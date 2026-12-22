@@ -152,7 +152,7 @@ Follow all of it when writing code, including the rules tagged **(polish)**.
 
 ### Actor Development Patterns
 
-Use the `.agent/skills/add-actor` skill while creating new actors.
+Use the `.agents/skills/add-actor` skill while creating new actors.
 
 ## Testing
 
