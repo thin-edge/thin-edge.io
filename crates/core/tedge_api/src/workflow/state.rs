@@ -700,6 +700,19 @@ pub struct EntityData {
     pub twin: Option<Map<String, Value>>,
 }
 
+impl EntityData {
+    pub(crate) fn to_value(&self) -> Value {
+        let mut fields = match serde_json::to_value(&self.core_metadata) {
+            Ok(Value::Object(fields)) => fields,
+            _ => Map::new(),
+        };
+        if let Some(twin) = &self.twin {
+            fields.insert("twin".to_string(), Value::Object(twin.clone()));
+        }
+        Value::Object(fields)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
