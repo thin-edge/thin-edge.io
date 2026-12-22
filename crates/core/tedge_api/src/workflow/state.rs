@@ -1,3 +1,4 @@
+use crate::entity::EntityMetadata;
 use crate::mqtt_topics::Channel;
 use crate::mqtt_topics::EntityTopicId;
 use crate::mqtt_topics::MqttSchema;
@@ -18,6 +19,7 @@ use mqtt_channel::Topic;
 use serde::Deserialize;
 use serde::Serialize;
 use serde_json::json;
+use serde_json::Map;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::fmt::Display;
@@ -57,6 +59,7 @@ pub struct GenericCommandState {
     pub status: String,
     pub payload: Value,
     invoking_command_topic: Option<String>,
+    pub entity_data: EntityData,
 }
 
 /// Update for a command state
@@ -83,6 +86,7 @@ impl GenericCommandState {
             status,
             payload,
             invoking_command_topic,
+            entity_data: EntityData::default(),
         }
     }
 
@@ -114,6 +118,7 @@ impl GenericCommandState {
             status,
             payload,
             invoking_command_topic: Some(invoking_command_topic.name),
+            entity_data: EntityData::default(),
         }
     }
 
@@ -136,6 +141,7 @@ impl GenericCommandState {
             status,
             payload,
             invoking_command_topic,
+            entity_data: EntityData::default(),
         })
     }
 
@@ -685,6 +691,15 @@ impl From<Value> for StateExcerpt {
     }
 }
 
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct EntityData {
+    /// `None` if not read yet
+    pub core_metadata: Option<Box<EntityMetadata>>,
+
+    /// `None` if not read yet
+    pub twin: Option<Map<String, Value>>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -716,6 +731,7 @@ mod tests {
                     }
                 }),
                 invoking_command_topic: None,
+                entity_data: EntityData::default(),
             }
         );
 
@@ -733,6 +749,7 @@ mod tests {
                     }
                 }),
                 invoking_command_topic: None,
+                entity_data: EntityData::default(),
             }
         );
 
@@ -751,6 +768,7 @@ mod tests {
                     }
                 }),
                 invoking_command_topic: None,
+                entity_data: EntityData::default(),
             }
         );
     }
@@ -779,6 +797,7 @@ mod tests {
                     }
                 }),
                 invoking_command_topic: Some("te/device/main///cmd/make_it/456".to_string()),
+                entity_data: EntityData::default(),
             }
         );
     }
@@ -811,6 +830,7 @@ mod tests {
                 invoking_command_topic: Some(
                     "te/device/main///cmd/parent/sub:grand-parent:456".to_string()
                 ),
+                entity_data: EntityData::default(),
             }
         );
     }
