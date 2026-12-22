@@ -598,11 +598,13 @@ impl FromStr for ExitCodes {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::substitution::EntityDataPart;
     use crate::workflow::Elevation;
     use crate::workflow::GenericStateUpdate;
     use crate::workflow::StateExcerpt;
     use assert_matches::assert_matches;
     use serde_json::json;
+    use std::ops::ControlFlow;
     use test_case::test_case;
     use ExitCodes::*;
 
@@ -1304,12 +1306,59 @@ on_exec = "successful"
             json!({"status": "test", "serviceName": "nginx"}),
         );
 
-        let action = workflow.get_action(&state).unwrap();
+        let action = workflow
+            .get_action(&state)
+            .unwrap()
+            .continue_value()
+            .unwrap();
 
         assert_matches!(
             action,
             OperationAction::BgScript(script, Elevation::Sudo, _)
                 if script.to_string() == "systemctl restart nginx"
+        );
+    }
+
+    #[test_case(
+        r#"
+script = "/etc/tedge/operations/restart.sh ${.entity.twin.name}"
+on_success = "successful"
+"#;
+        "script"
+    )]
+    #[test_case(
+        r#"
+background_script = "/etc/tedge/operations/restart.sh ${.entity.twin.name}"
+on_exec = "successful"
+"#;
+        "background script"
+    )]
+    #[test_case(
+        r#"
+operation = "${.entity.twin.restartOperation}"
+on_exec = "successful"
+"#;
+        "sub-operation name"
+    )]
+    #[test_case(
+        r#"
+operation = "restart"
+input_script = "/etc/tedge/operations/restart-input.sh ${.entity.twin.name}"
+on_exec = "successful"
+"#;
+        "sub-operation input script"
+    )]
+    fn get_action_returns_the_entity_data_part_not_read_yet(state: &str) {
+        let workflow = OperationWorkflow::from_toml(&workflow_with_state(state));
+        let state = GenericCommandState::new(
+            "te/device/main///cmd/sudo-test/1".try_into().unwrap(),
+            "test".to_string(),
+            json!({"status": "test"}),
+        );
+
+        assert_eq!(
+            workflow.get_action(&state).unwrap(),
+            ControlFlow::Break(EntityDataPart::Twin)
         );
     }
 

@@ -11,7 +11,9 @@ use crate::mqtt_topics::EntityTopicId;
 use crate::mqtt_topics::MqttSchema;
 use crate::mqtt_topics::OperationType;
 use crate::script::ShellScript;
+use crate::substitution::EntityDataPart;
 use crate::substitution::Record;
+use crate::substitution::TryRecord;
 pub use error::*;
 pub use handlers::*;
 use mqtt_channel::MqttMessage;
@@ -24,6 +26,7 @@ pub use state::*;
 use std::collections::HashMap;
 use std::fmt::Display;
 use std::fmt::Formatter;
+use std::ops::ControlFlow;
 pub use supervisor::*;
 use tracing::info;
 
@@ -486,7 +489,7 @@ impl OperationWorkflow {
     pub fn get_action(
         &self,
         command_state: &GenericCommandState,
-    ) -> Result<OperationAction, WorkflowExecutionError> {
+    ) -> Result<ControlFlow<EntityDataPart, OperationAction>, WorkflowExecutionError> {
         self.states
             .get(&command_state.status)
             .ok_or_else(|| WorkflowExecutionError::UnknownStep {
@@ -498,19 +501,24 @@ impl OperationWorkflow {
 }
 
 impl OperationAction {
-    pub fn inject_state(&self, state: &GenericCommandState) -> Self {
-        match self {
-            OperationAction::Script(script, elevation, handlers) => {
-                OperationAction::Script(script.inject_values(state), *elevation, handlers.clone())
-            }
-            OperationAction::BgScript(script, elevation, handlers) => {
-                OperationAction::BgScript(script.inject_values(state), *elevation, handlers.clone())
-            }
+    pub fn inject_state(&self, state: &GenericCommandState) -> ControlFlow<EntityDataPart, Self> {
+        let action = match self {
+            OperationAction::Script(script, elevation, handlers) => OperationAction::Script(
+                script.try_inject_values(state)?,
+                *elevation,
+                handlers.clone(),
+            ),
+            OperationAction::BgScript(script, elevation, handlers) => OperationAction::BgScript(
+                script.try_inject_values(state)?,
+                *elevation,
+                handlers.clone(),
+            ),
             OperationAction::Operation(operation_expr, optional_script, input, handlers) => {
-                let operation = state.inject_values_into_template(operation_expr);
-                let optional_script = optional_script
-                    .as_ref()
-                    .map(|script| script.inject_values(state));
+                let operation = state.try_inject_values_into_template(operation_expr)?;
+                let optional_script = match optional_script {
+                    Some(script) => Some(script.try_inject_values(state)?),
+                    None => None,
+                };
                 OperationAction::Operation(
                     operation,
                     optional_script,
@@ -519,7 +527,8 @@ impl OperationAction {
                 )
             }
             _ => self.clone(),
-        }
+        };
+        ControlFlow::Continue(action)
     }
 
     pub fn process_iterate(

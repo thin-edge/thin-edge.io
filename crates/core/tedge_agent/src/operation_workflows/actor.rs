@@ -9,6 +9,7 @@ use async_trait::async_trait;
 use camino::Utf8PathBuf;
 use serde_json::json;
 use std::collections::HashMap;
+use std::ops::ControlFlow;
 use std::process::Output;
 use std::time::Duration;
 use tedge_actors::fan_in_message_type;
@@ -448,7 +449,13 @@ impl WorkflowActor {
         let mut log_file = self.open_command_log(&state, &operation, &cmd_id).await;
 
         let action = match self.workflow_repository.get_action(&state) {
-            Ok(action) => action,
+            Ok(ControlFlow::Continue(action)) => action,
+            Ok(ControlFlow::Break(_)) => {
+                let err_state = state.update(GenericStateUpdate::failed(
+                    "Reading the entity data is not implemented yet".to_string(),
+                ));
+                return self.publish_command_state(err_state, &mut log_file).await;
+            }
             Err(WorkflowExecutionError::UnknownStep { operation, step }) => {
                 info!("No action defined for {operation} operation {step} step");
                 log_file.log_step(&step, "No action defined").await;
