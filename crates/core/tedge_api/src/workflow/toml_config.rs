@@ -1348,6 +1348,41 @@ on_exec = "successful"
 "#;
         "sub-operation input script"
     )]
+    #[test_case(
+        r#"
+operation = "restart"
+input.name = "${.entity.twin.name}"
+on_exec = "successful"
+"#;
+        "sub-operation input"
+    )]
+    #[test_case(
+        r#"
+action = "download"
+input.url = "${.entity.twin.configUrl}"
+on_success = "successful"
+on_error = "failed"
+"#;
+        "download input"
+    )]
+    #[test_case(
+        r#"
+action = "upload"
+input.url = "${.entity.twin.configUrl}"
+on_success = "successful"
+on_error = "failed"
+"#;
+        "upload input"
+    )]
+    #[test_case(
+        r#"
+action = "builtin:config_update:set"
+input.setFrom = "${.entity.twin.configPath}"
+on_success = "successful"
+on_error = "failed"
+"#;
+        "builtin step input"
+    )]
     fn get_action_returns_the_entity_data_part_not_read_yet(state: &str) {
         let workflow = OperationWorkflow::from_toml(&workflow_with_state(state));
         let state = GenericCommandState::new(

@@ -522,7 +522,23 @@ impl OperationAction {
                 OperationAction::Operation(
                     operation,
                     optional_script,
-                    input.clone(),
+                    StateExcerpt::Literal(input.try_extract_value_from(state)?),
+                    handlers.clone(),
+                )
+            }
+            OperationAction::Download(input, handlers) => OperationAction::Download(
+                StateExcerpt::Literal(input.try_extract_value_from(state)?),
+                handlers.clone(),
+            ),
+            OperationAction::Upload(input, handlers) => OperationAction::Upload(
+                StateExcerpt::Literal(input.try_extract_value_from(state)?),
+                handlers.clone(),
+            ),
+            OperationAction::BuiltInOperationStep(operation, step, input, handlers) => {
+                OperationAction::BuiltInOperationStep(
+                    operation.clone(),
+                    step.clone(),
+                    StateExcerpt::Literal(input.try_extract_value_from(state)?),
                     handlers.clone(),
                 )
             }
