@@ -76,32 +76,15 @@ impl EntityStoreClient {
         &mut self,
         topic_id: &EntityTopicId,
     ) -> Result<Option<EntityMetadata>, EntityStoreClientError> {
-        let mut delays = RETRY_DELAYS.iter();
-        loop {
-            match self.get(topic_id).await {
-                Ok(entity) => return Ok(entity),
-                Err(err) => match delays.next() {
-                    Some(delay) => {
-                        warn!("Failed to read the registration data of {topic_id}, retrying in {delay:?}: {err}");
-                        tokio::time::sleep(*delay).await;
-                    }
-                    None => return Err(err),
-                },
-            }
-        }
+        self.with_retries("registration data", topic_id, Self::get)
+            .await
     }
 
     pub async fn get(
         &mut self,
         topic_id: &EntityTopicId,
     ) -> Result<Option<EntityMetadata>, EntityStoreClientError> {
-        match tokio::time::timeout(LOOKUP_TIMEOUT, self.fetch(topic_id)).await {
-            Ok(entity) => entity,
-            Err(_elapsed) => Err(EntityStoreClientError::Timeout {
-                topic_id: topic_id.clone(),
-                timeout: LOOKUP_TIMEOUT,
-            }),
-        }
+        self.with_timeout(topic_id, Self::fetch).await
     }
 
     async fn fetch(
@@ -130,6 +113,43 @@ impl EntityStoreClient {
                     }),
                 }
             }
+        }
+    }
+
+    async fn with_retries<T>(
+        &mut self,
+        data: &str,
+        topic_id: &EntityTopicId,
+        mut request: impl AsyncFnMut(&mut Self, &EntityTopicId) -> Result<T, EntityStoreClientError>,
+    ) -> Result<T, EntityStoreClientError> {
+        let mut delays = RETRY_DELAYS.iter();
+        loop {
+            match request(self, topic_id).await {
+                Ok(value) => return Ok(value),
+                Err(err) => {
+                    match delays.next() {
+                        Some(delay) => {
+                            warn!("Failed to read the {data} of {topic_id}, retrying in {delay:?}: {err}");
+                            tokio::time::sleep(*delay).await;
+                        }
+                        None => return Err(err),
+                    }
+                }
+            }
+        }
+    }
+
+    async fn with_timeout<T>(
+        &mut self,
+        topic_id: &EntityTopicId,
+        request: impl AsyncFnOnce(&mut Self, &EntityTopicId) -> Result<T, EntityStoreClientError>,
+    ) -> Result<T, EntityStoreClientError> {
+        match tokio::time::timeout(LOOKUP_TIMEOUT, request(self, topic_id)).await {
+            Ok(result) => result,
+            Err(_elapsed) => Err(EntityStoreClientError::Timeout {
+                topic_id: topic_id.clone(),
+                timeout: LOOKUP_TIMEOUT,
+            }),
         }
     }
 }
