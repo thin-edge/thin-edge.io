@@ -3,7 +3,9 @@ use crate::mqtt_topics::Channel;
 use crate::mqtt_topics::EntityTopicId;
 use crate::mqtt_topics::MqttSchema;
 use crate::mqtt_topics::OperationType;
+use crate::substitution::EntityDataPart;
 use crate::substitution::Record;
+use crate::substitution::TryRecord;
 use crate::workflow::CommandId;
 use crate::workflow::ExitHandlers;
 use crate::workflow::OperationName;
@@ -23,6 +25,7 @@ use serde_json::Map;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::fmt::Display;
+use std::ops::ControlFlow;
 
 const OP_LOG_PATH_KEY: &str = "logPath";
 const OP_WORKFLOW_VERSION_KEY: &str = "@version";
@@ -638,6 +641,39 @@ impl StateExcerpt {
                     values.push(value);
                 }
                 Value::Array(values)
+            }
+        }
+    }
+
+    /// Extracts a JSON value from a record that may not hold all its values yet.
+    ///
+    /// [`Self::extract_value_from`] is for a command state that holds all its values.
+    /// When the excerpt needs entity data that the record does not hold yet,
+    /// this function returns the first missing part of the entity data, instead of a value (see [`TryRecord`]).
+    pub fn try_extract_value_from(
+        &self,
+        input: &impl TryRecord,
+    ) -> ControlFlow<EntityDataPart, Value> {
+        match self {
+            StateExcerpt::Literal(value) => ControlFlow::Continue(value.clone()),
+            StateExcerpt::PathExpr(path) => {
+                ControlFlow::Continue(input.try_extract_value(path)?.unwrap_or(Value::Null))
+            }
+            StateExcerpt::ExcerptMap(excerpts) => {
+                let mut values = serde_json::Map::new();
+                for (key, excerpt) in excerpts {
+                    let value = excerpt.try_extract_value_from(input)?;
+                    values.insert(key.to_string(), value);
+                }
+                ControlFlow::Continue(Value::Object(values))
+            }
+            StateExcerpt::ExcerptArray(excerpts) => {
+                let mut values = Vec::new();
+                for excerpt in excerpts {
+                    let value = excerpt.try_extract_value_from(input)?;
+                    values.push(value);
+                }
+                ControlFlow::Continue(Value::Array(values))
             }
         }
     }
