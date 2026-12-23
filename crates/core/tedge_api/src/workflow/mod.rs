@@ -542,6 +542,10 @@ impl OperationAction {
                     handlers.clone(),
                 )
             }
+            OperationAction::Iterate(json_path, _) => {
+                state.try_extract_value(json_path)?;
+                self.clone()
+            }
             _ => self.clone(),
         };
         ControlFlow::Continue(action)

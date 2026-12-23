@@ -2570,6 +2570,62 @@ async fn a_finished_sub_command_is_cleared_when_the_agent_restarts_before_cleari
 }
 
 #[tokio::test]
+async fn a_workflow_iterates_over_an_array_of_the_twin_data() {
+    let workflow = r#"
+operation = "restart_services"
+
+[init]
+action = "proceed"
+on_success = "next_service"
+
+[next_service]
+iterate = "${.entity.twin.services}"
+on_next = "restart"
+on_success = "successful"
+on_error = "failed"
+
+[restart]
+action = "proceed"
+on_success = "next_service"
+"#;
+    let mut device = EntityMetadata::main_device(Some("test-device".into()));
+    device
+        .twin_data
+        .insert("services".to_string(), json!(["nginx", "mosquitto"]));
+
+    let TestHandler {
+        mut mqtt_box,
+        mut actor_handle,
+        ..
+    } = spawn_workflow_actor(
+        Arc::new(TempTedgeDir::new()),
+        "device/main//",
+        vec![("restart_services.toml".to_string(), workflow.to_string())],
+        FakeEntityStore::Entities(vec![device]),
+    )
+    .await
+    .unwrap();
+
+    mqtt_box
+        .send(MqttMessage::new(
+            &Topic::new_unchecked("te/device/main///cmd/restart_services/1"),
+            r#"{"status":"init"}"#,
+        ))
+        .await
+        .unwrap();
+
+    let command = recv_command_state_with_status(
+        &mut mqtt_box,
+        &mut actor_handle,
+        "te/device/main///cmd/restart_services/1",
+        "restart",
+    )
+    .await;
+
+    assert_eq!(command["@next"]["item"], json!("nginx"));
+}
+
+#[tokio::test]
 async fn restarting_the_agent_restarts_the_process_once() {
     let TestHandler {
         tmp_dir,
