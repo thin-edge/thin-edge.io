@@ -8,6 +8,7 @@ use crate::Capabilities;
 use async_trait::async_trait;
 use camino::Utf8PathBuf;
 use serde_json::json;
+use std::collections::hash_map::Entry;
 use std::collections::HashMap;
 use std::ops::ControlFlow;
 use std::process::Output;
@@ -30,11 +31,13 @@ use tedge_api::mqtt_topics::MqttSchema;
 use tedge_api::mqtt_topics::OperationType;
 use tedge_api::mqtt_topics::SignalType;
 use tedge_api::script::ShellScript;
+use tedge_api::substitution::EntityDataPart;
 use tedge_api::workflow::extract_json_output;
 use tedge_api::workflow::log::log_dir::OperationLogs;
 use tedge_api::workflow::CommandBoard;
 use tedge_api::workflow::CommandId;
 use tedge_api::workflow::Elevation;
+use tedge_api::workflow::EntityData;
 use tedge_api::workflow::GenericCommandData;
 use tedge_api::workflow::GenericCommandMetadata;
 use tedge_api::workflow::GenericCommandState;
@@ -73,18 +76,27 @@ type UploaderResult = (String, UploadResult);
 pub struct InternalCommandState(GenericCommandState);
 
 #[derive(Debug)]
-pub struct ResolvedCommandTarget {
+pub struct EntityLookupResult {
+    request_type: EntityLookupRequest,
     command_topic: String,
-    entity_metadata: Option<EntityMetadata>,
+    entity_data: Result<EntityData, String>,
 }
 
-pub(crate) struct CommandAwaitingLookup {
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum EntityLookupRequest {
+    TargetType,
+    Metadata,
+    Twin,
+}
+
+pub(crate) struct CommandAwaitingEntityLookup {
+    request_type: EntityLookupRequest,
     operation: OperationType,
     cmd_id: String,
     state: GenericCommandState,
 }
 
-fan_in_message_type!(AgentInput[MqttMessage, InternalCommandState, GenericCommandData, FsWatchEvent, ResolvedCommandTarget] : Debug);
+fan_in_message_type!(AgentInput[MqttMessage, InternalCommandState, GenericCommandData, FsWatchEvent, EntityLookupResult] : Debug);
 
 pub struct WorkflowActor {
     pub(crate) mqtt_schema: MqttSchema,
@@ -101,13 +113,13 @@ pub struct WorkflowActor {
     >,
     pub(crate) sync_signal_dispatcher: SyncSignalDispatcher,
     pub(crate) command_sender: DynSender<InternalCommandState>,
-    pub(crate) resolved_target_sender: DynSender<ResolvedCommandTarget>,
+    pub(crate) entity_lookup_sender: DynSender<EntityLookupResult>,
     pub(crate) mqtt_publisher: LoggingSender<MqttMessage>,
     pub(crate) script_runner: ClientMessageBox<Execute, std::io::Result<Output>>,
     pub(crate) downloader: ClientMessageBox<DownloaderRequest, DownloaderResult>,
     pub(crate) uploader: ClientMessageBox<UploaderRequest, UploaderResult>,
     pub(crate) entity_store: EntityStoreClient,
-    pub(crate) pending_lookups: HashMap<String, CommandAwaitingLookup>,
+    pub(crate) pending_entity_lookups: HashMap<String, CommandAwaitingEntityLookup>,
     pub(crate) tmp_dir: Utf8PathBuf,
     pub(crate) sudo: SudoCommandBuilder,
 }
@@ -128,8 +140,8 @@ impl Actor for WorkflowActor {
                 AgentInput::MqttMessage(message) => {
                     self.process_mqtt_message(message).await?;
                 }
-                AgentInput::ResolvedCommandTarget(resolved) => {
-                    self.process_resolved_command_target(resolved).await?;
+                AgentInput::EntityLookupResult(result) => {
+                    self.process_entity_lookup_result(result).await?;
                 }
                 AgentInput::InternalCommandState(InternalCommandState(command_state)) => {
                     self.process_command_update(command_state).await?;
@@ -313,16 +325,17 @@ impl WorkflowActor {
             // If the command is in progress on this device, the entity type is already recorded in the command board
             command.entity_type
         } else if state.is_init() {
-            let command = CommandAwaitingLookup {
+            let command = CommandAwaitingEntityLookup {
+                request_type: EntityLookupRequest::TargetType,
                 operation,
                 cmd_id,
                 state,
             };
-            self.start_target_lookup(target, command);
+            self.start_entity_lookup(target, command);
             return Ok(());
         } else {
             // A cleared command must not be executed when the lookup of its target completes
-            self.pending_lookups.remove(&state.topic.name);
+            self.pending_entity_lookups.remove(&state.topic.name);
             // A non-init state command that is not registered in the command board means it was not started by this agent, so it must be ignored
             return Ok(());
         };
@@ -331,52 +344,100 @@ impl WorkflowActor {
             .await
     }
 
-    /// Look up the target of a command in a background task, not to block the processing of other messages
-    fn start_target_lookup(&mut self, target: EntityTopicId, command: CommandAwaitingLookup) {
+    /// Look up the entity data of a command in a background task, not to block the processing of other messages
+    ///
+    /// Returns `true` if it starts a task, and `false` if a task started earlier for this command is still running.
+    fn start_entity_lookup(
+        &mut self,
+        target: EntityTopicId,
+        command: CommandAwaitingEntityLookup,
+    ) -> bool {
         let command_topic = command.state.topic.name.clone();
+        let request_type = command.request_type;
+        let entity_data = command.state.entity_data.clone();
         // A lookup already running for this command applies to the latest state of the command
         if self
-            .pending_lookups
+            .pending_entity_lookups
             .insert(command_topic.clone(), command)
             .is_some()
         {
-            return;
+            return false;
         }
 
         let mut entity_store = self.entity_store.clone();
-        let mut sender = self.resolved_target_sender.sender_clone();
+        let mut sender = self.entity_lookup_sender.sender_clone();
         let own_device = self.device_topic_id.clone();
         tokio::spawn(async move {
-            let entity_metadata = service_of_device(&mut entity_store, &own_device, &target).await;
-            let resolved = ResolvedCommandTarget {
+            let entity_data = lookup_entity_data(
+                &mut entity_store,
+                &own_device,
+                &target,
+                request_type,
+                entity_data,
+            )
+            .await;
+            let result = EntityLookupResult {
+                request_type,
                 command_topic,
-                entity_metadata,
+                entity_data,
             };
-            if sender.send(resolved).await.is_err() {
+            if sender.send(result).await.is_err() {
                 debug!("The command addressed to {target} is dropped, as the workflow actor has stopped");
             }
         });
+        true
     }
 
-    async fn process_resolved_command_target(
+    /// Processes the result of an entity lookup
+    ///
+    /// - If the request type is `TargetType`, the command starts when the lookup succeeds.
+    ///   When the lookup fails, the command is ignored, because the command may be for another agent.
+    /// - If the request type is `Metadata` or `Twin`, the step that needs the data
+    ///   runs again when the lookup succeeds.
+    ///   When the lookup fails, the command moves to failed.
+    async fn process_entity_lookup_result(
         &mut self,
-        resolved: ResolvedCommandTarget,
+        result: EntityLookupResult,
     ) -> Result<(), RuntimeError> {
-        let Some(mut command) = self.pending_lookups.remove(&resolved.command_topic) else {
+        // There is no matching entry because the command was cleared or another result on the same topic came first
+        let Entry::Occupied(entry) = self.pending_entity_lookups.entry(result.command_topic) else {
             return Ok(());
         };
-        let Some(entity_metadata) = resolved.entity_metadata else {
+        // The entry waits for another request type because the command that started this lookup
+        // was cleared or already continued with another result
+        if entry.get().request_type != result.request_type {
             return Ok(());
-        };
-        let entity_type = entity_metadata.r#type;
-        command.state.entity_data.core_metadata = Some(Box::new(entity_metadata));
-        self.apply_external_update(
-            entity_type,
-            command.operation,
-            command.cmd_id,
-            command.state,
-        )
-        .await
+        }
+        let mut command = entry.remove();
+        match (result.request_type, result.entity_data) {
+            (EntityLookupRequest::TargetType, Ok(entity_data)) => {
+                let entity_type = entity_data
+                    .core_metadata
+                    .as_ref()
+                    .map(|entity| entity.r#type)
+                    .expect("the target entity lookup sends the core metadata it has read");
+                command.state.entity_data = entity_data;
+                self.apply_external_update(
+                    entity_type,
+                    command.operation,
+                    command.cmd_id,
+                    command.state,
+                )
+                .await
+            }
+            (EntityLookupRequest::TargetType, Err(_)) => Ok(()),
+            (EntityLookupRequest::Metadata | EntityLookupRequest::Twin, Ok(entity_data)) => {
+                command.state.entity_data = entity_data;
+                self.process_command_update(command.state).await
+            }
+            (EntityLookupRequest::Metadata | EntityLookupRequest::Twin, Err(reason)) => {
+                let mut log_file = self
+                    .open_command_log(&command.state, &command.operation, &command.cmd_id)
+                    .await;
+                let err_state = command.state.update(GenericStateUpdate::failed(reason));
+                self.publish_command_state(err_state, &mut log_file).await
+            }
+        }
     }
 
     async fn apply_external_update(
@@ -453,11 +514,27 @@ impl WorkflowActor {
 
         let action = match self.workflow_repository.get_action(&state) {
             Ok(ControlFlow::Continue(action)) => action,
-            Ok(ControlFlow::Break(_)) => {
-                let err_state = state.update(GenericStateUpdate::failed(
-                    "Reading the entity data is not implemented yet".to_string(),
-                ));
-                return self.publish_command_state(err_state, &mut log_file).await;
+            Ok(ControlFlow::Break(part)) => {
+                let (request_type, data) = match part {
+                    EntityDataPart::CoreMetadata => {
+                        (EntityLookupRequest::Metadata, "core metadata")
+                    }
+                    EntityDataPart::Twin => (EntityLookupRequest::Twin, "twin data"),
+                };
+                let command = CommandAwaitingEntityLookup {
+                    request_type,
+                    operation,
+                    cmd_id,
+                    state,
+                };
+                if self.start_entity_lookup(target.clone(), command) {
+                    log_file
+                        .log_info(&format!(
+                            "Reading the {data} of {target}, then running this step again"
+                        ))
+                        .await;
+                }
+                return Ok(());
             }
             Err(WorkflowExecutionError::UnknownStep { operation, step }) => {
                 info!("No action defined for {operation} operation {step} step");
@@ -1122,4 +1199,44 @@ async fn service_of_device(
             None
         }
     }
+}
+
+async fn lookup_entity_data(
+    entity_store: &mut EntityStoreClient,
+    own_device: &EntityTopicId,
+    target: &EntityTopicId,
+    request_type: EntityLookupRequest,
+    mut entity_data: EntityData,
+) -> Result<EntityData, String> {
+    match request_type {
+        EntityLookupRequest::TargetType => {
+            let entity = service_of_device(entity_store, own_device, target)
+                .await
+                .ok_or_else(|| format!("{target} is not a service of {own_device}"))?;
+            entity_data.core_metadata = Some(Box::new(entity));
+        }
+        EntityLookupRequest::Metadata => match entity_store.get_with_retries(target).await {
+            Ok(Some(entity)) => entity_data.core_metadata = Some(Box::new(entity)),
+            Ok(None) => {
+                return Err(format!(
+                    "Failed to read the core metadata of {target}: no such entity is registered"
+                ))
+            }
+            Err(err) => {
+                return Err(format!(
+                    "Failed to read the core metadata of {target}: {err}"
+                ))
+            }
+        },
+        EntityLookupRequest::Twin => match entity_store.get_twin_with_retries(target).await {
+            Ok(Some(twin)) => entity_data.twin = Some(twin),
+            Ok(None) => {
+                return Err(format!(
+                    "Failed to read the twin data of {target}: no such entity is registered"
+                ))
+            }
+            Err(err) => return Err(format!("Failed to read the twin data of {target}: {err}")),
+        },
+    }
+    Ok(entity_data)
 }
