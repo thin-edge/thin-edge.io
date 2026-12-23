@@ -2351,6 +2351,62 @@ async fn a_command_waiting_for_its_entity_data_reads_it_after_an_agent_restart()
     assert_eq!(sub_command["id"], json!("test-device"));
 }
 
+#[test_case(
+    "${.entity.@id}",
+    "Failed to read the core metadata of device/child01//: no such entity is registered";
+    "core metadata"
+)]
+#[test_case(
+    "${.entity.twin.name}",
+    "Failed to read the twin data of device/child01//: no such entity is registered";
+    "twin data"
+)]
+#[tokio::test]
+async fn a_workflow_using_the_entity_data_fails_when_its_entity_is_not_registered(
+    path: &str,
+    reason: &str,
+) {
+    let workflow = format!(
+        r#"
+operation = "inspect"
+
+[init]
+script = "/some/inspect.sh {path}"
+on_success = "successful"
+"#
+    );
+    let TestHandler {
+        mut mqtt_box,
+        mut actor_handle,
+        ..
+    } = spawn_workflow_actor(
+        Arc::new(TempTedgeDir::new()),
+        "device/child01//",
+        vec![("inspect.toml".to_string(), workflow)],
+        FakeEntityStore::Entities(vec![]),
+    )
+    .await
+    .unwrap();
+
+    mqtt_box
+        .send(MqttMessage::new(
+            &Topic::new_unchecked("te/device/child01///cmd/inspect/1"),
+            r#"{"status":"init"}"#,
+        ))
+        .await
+        .unwrap();
+
+    let failed = recv_command_state_with_status(
+        &mut mqtt_box,
+        &mut actor_handle,
+        "te/device/child01///cmd/inspect/1",
+        "failed",
+    )
+    .await;
+
+    assert_eq!(failed["reason"], json!(reason));
+}
+
 #[tokio::test]
 async fn restarting_the_agent_restarts_the_process_once() {
     let TestHandler {
