@@ -920,7 +920,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "url",
- "ws_stream_tungstenite 0.15.0",
+ "ws_stream_tungstenite 0.15.1",
  "yamux",
 ]
 
@@ -7524,9 +7524,9 @@ dependencies = [
 
 [[package]]
 name = "ws_stream_tungstenite"
-version = "0.15.0"
+version = "0.15.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c3c9c55940d22313a53398bfeb9438c5f519de475fa37ed7ff068f8c1ca8eb45"
+checksum = "e766093c8d3c8076e389975941759367a08e65879790adcbaa022648a467fbf9"
 dependencies = [
  "async-tungstenite 0.29.1",
  "async_io_stream",
