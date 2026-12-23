@@ -1,8 +1,11 @@
+use crate::entity::EntityMetadata;
 use crate::mqtt_topics::Channel;
 use crate::mqtt_topics::EntityTopicId;
 use crate::mqtt_topics::MqttSchema;
 use crate::mqtt_topics::OperationType;
+use crate::substitution::EntityDataPart;
 use crate::substitution::Record;
+use crate::substitution::TryRecord;
 use crate::workflow::CommandId;
 use crate::workflow::ExitHandlers;
 use crate::workflow::OperationName;
@@ -18,9 +21,11 @@ use mqtt_channel::Topic;
 use serde::Deserialize;
 use serde::Serialize;
 use serde_json::json;
+use serde_json::Map;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::fmt::Display;
+use std::ops::ControlFlow;
 
 const OP_LOG_PATH_KEY: &str = "logPath";
 const OP_WORKFLOW_VERSION_KEY: &str = "@version";
@@ -57,6 +62,7 @@ pub struct GenericCommandState {
     pub status: String,
     pub payload: Value,
     invoking_command_topic: Option<String>,
+    pub entity_data: EntityData,
 }
 
 /// Update for a command state
@@ -83,6 +89,7 @@ impl GenericCommandState {
             status,
             payload,
             invoking_command_topic,
+            entity_data: EntityData::default(),
         }
     }
 
@@ -114,6 +121,7 @@ impl GenericCommandState {
             status,
             payload,
             invoking_command_topic: Some(invoking_command_topic.name),
+            entity_data: EntityData::default(),
         }
     }
 
@@ -136,6 +144,7 @@ impl GenericCommandState {
             status,
             payload,
             invoking_command_topic,
+            entity_data: EntityData::default(),
         })
     }
 
@@ -635,6 +644,39 @@ impl StateExcerpt {
             }
         }
     }
+
+    /// Extracts a JSON value from a record that may not hold all its values yet.
+    ///
+    /// [`Self::extract_value_from`] is for a command state that holds all its values.
+    /// When the excerpt needs entity data that the record does not hold yet,
+    /// this function returns the first missing part of the entity data, instead of a value (see [`TryRecord`]).
+    pub fn try_extract_value_from(
+        &self,
+        input: &impl TryRecord,
+    ) -> ControlFlow<EntityDataPart, Value> {
+        match self {
+            StateExcerpt::Literal(value) => ControlFlow::Continue(value.clone()),
+            StateExcerpt::PathExpr(path) => {
+                ControlFlow::Continue(input.try_extract_value(path)?.unwrap_or(Value::Null))
+            }
+            StateExcerpt::ExcerptMap(excerpts) => {
+                let mut values = serde_json::Map::new();
+                for (key, excerpt) in excerpts {
+                    let value = excerpt.try_extract_value_from(input)?;
+                    values.insert(key.to_string(), value);
+                }
+                ControlFlow::Continue(Value::Object(values))
+            }
+            StateExcerpt::ExcerptArray(excerpts) => {
+                let mut values = Vec::new();
+                for excerpt in excerpts {
+                    let value = excerpt.try_extract_value_from(input)?;
+                    values.push(value);
+                }
+                ControlFlow::Continue(Value::Array(values))
+            }
+        }
+    }
 }
 
 impl TryFrom<Option<Value>> for StateExcerpt {
@@ -685,6 +727,28 @@ impl From<Value> for StateExcerpt {
     }
 }
 
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct EntityData {
+    /// `None` if not read yet
+    pub core_metadata: Option<Box<EntityMetadata>>,
+
+    /// `None` if not read yet
+    pub twin: Option<Map<String, Value>>,
+}
+
+impl EntityData {
+    pub(crate) fn to_value(&self) -> Value {
+        let mut fields = match serde_json::to_value(&self.core_metadata) {
+            Ok(Value::Object(fields)) => fields,
+            _ => Map::new(),
+        };
+        if let Some(twin) = &self.twin {
+            fields.insert("twin".to_string(), Value::Object(twin.clone()));
+        }
+        Value::Object(fields)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -716,6 +780,7 @@ mod tests {
                     }
                 }),
                 invoking_command_topic: None,
+                entity_data: EntityData::default(),
             }
         );
 
@@ -733,6 +798,7 @@ mod tests {
                     }
                 }),
                 invoking_command_topic: None,
+                entity_data: EntityData::default(),
             }
         );
 
@@ -751,6 +817,7 @@ mod tests {
                     }
                 }),
                 invoking_command_topic: None,
+                entity_data: EntityData::default(),
             }
         );
     }
@@ -779,6 +846,7 @@ mod tests {
                     }
                 }),
                 invoking_command_topic: Some("te/device/main///cmd/make_it/456".to_string()),
+                entity_data: EntityData::default(),
             }
         );
     }
@@ -811,6 +879,7 @@ mod tests {
                 invoking_command_topic: Some(
                     "te/device/main///cmd/parent/sub:grand-parent:456".to_string()
                 ),
+                entity_data: EntityData::default(),
             }
         );
     }

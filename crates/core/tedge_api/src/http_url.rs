@@ -70,6 +70,11 @@ impl EntityStoreUrls {
             topic_id.as_str()
         )
     }
+
+    /// Builds the URL of the twin data of the given entity.
+    pub fn for_twin(&self, topic_id: &EntityTopicId) -> String {
+        format!("{}/twin", self.for_entity(topic_id))
+    }
 }
 
 #[cfg(test)]
@@ -115,6 +120,17 @@ mod tests {
         assert_eq!(
             urls.for_entity(&topic_id),
             "https://127.0.0.1:8000/te/v1/entities/device/child01//"
+        );
+    }
+
+    #[test]
+    fn builds_the_url_of_the_twin_data_of_a_device() {
+        let urls = EntityStoreUrls::new("127.0.0.1:8000".into(), Protocol::Http);
+        let topic_id = EntityTopicId::default_child_device("child01").unwrap();
+
+        assert_eq!(
+            urls.for_twin(&topic_id),
+            "http://127.0.0.1:8000/te/v1/entities/device/child01///twin"
         );
     }
 }

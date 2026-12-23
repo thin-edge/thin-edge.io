@@ -5802,6 +5802,7 @@ dependencies = [
  "mockall",
  "mqtt_channel",
  "regex",
+ "rstest",
  "serde",
  "serde_json",
  "shell-words",

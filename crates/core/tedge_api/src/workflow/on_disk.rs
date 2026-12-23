@@ -1,6 +1,7 @@
 use crate::entity::EntityType;
 use crate::workflow::CommandBoard;
 use crate::workflow::CommandEntry;
+use crate::workflow::EntityData;
 use crate::workflow::GenericCommandState;
 use mqtt_channel::Topic;
 use serde::Deserialize;
@@ -28,6 +29,8 @@ pub(crate) struct OnDiskCommandStateV1 {
     payload: Value,
     #[serde(default = "crate::workflow::default_entity_type")]
     entity_type: EntityType,
+    #[serde(default)]
+    entity_data: EntityData,
 }
 
 impl TryFrom<OnDiskCommandBoard> for CommandBoard {
@@ -61,7 +64,8 @@ impl TryFrom<OnDiskCommandBoardV1> for CommandBoard {
                         value: command.unix_timestamp,
                     }
                 })?;
-            let state = GenericCommandState::new(topic, command.status, command.payload);
+            let mut state = GenericCommandState::new(topic, command.status, command.payload);
+            state.entity_data = command.entity_data;
             commands.insert(
                 topic_name,
                 CommandEntry {
@@ -87,6 +91,7 @@ impl From<CommandBoard> for OnDiskCommandBoardV1 {
                     status: entry.state.status.clone(),
                     payload: entry.state.payload.clone(),
                     entity_type: entry.entity_type,
+                    entity_data: entry.state.entity_data.clone(),
                 },
             );
         }
@@ -107,6 +112,8 @@ pub enum CommandBoardTomlError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::entity::EntityMetadata;
+    use serde_json::Map;
 
     #[test]
     fn a_board_persisted_before_the_entity_type_holds_device_commands() {
@@ -158,6 +165,54 @@ mod tests {
                 .entry("te/device/main///cmd/restart/2")
                 .map(|entry| entry.entity_type),
             Some(EntityType::MainDevice)
+        );
+    }
+
+    #[test]
+    fn a_board_persisted_before_the_entity_data_holds_no_entity_data() {
+        let file = r#"{
+            "version": "V1",
+            "commands": {
+                "te/device/main///cmd/restart/1": {
+                    "unix_timestamp": 1700000000,
+                    "status": "executing",
+                    "payload": { "status": "executing" },
+                    "entity_type": "device"
+                }
+            }
+        }"#;
+
+        let board: CommandBoard = serde_json::from_str(file).unwrap();
+
+        let entry = board.entry("te/device/main///cmd/restart/1").unwrap();
+        assert_eq!(entry.state.entity_data, EntityData::default());
+    }
+
+    #[test]
+    fn a_persisted_board_keeps_the_entity_data_of_each_command() {
+        let mut board = CommandBoard::default();
+        let topic = "te/device/main/service/nodered/cmd/restart/1";
+        let entity_data = EntityData {
+            core_metadata: Some(Box::new(EntityMetadata::new(
+                "device/main/service/nodered".parse().unwrap(),
+                EntityType::Service,
+            ))),
+            twin: Some(Map::from_iter([("name".to_string(), "Node-RED".into())])),
+        };
+        let mut command = GenericCommandState::new(
+            Topic::new_unchecked(topic),
+            "executing".to_string(),
+            serde_json::json!({}),
+        );
+        command.entity_data = entity_data.clone();
+        board.insert(EntityType::Service, command).unwrap();
+
+        let file = serde_json::to_string(&board).unwrap();
+        let reloaded: CommandBoard = serde_json::from_str(&file).unwrap();
+
+        assert_eq!(
+            reloaded.entry(topic).unwrap().state.entity_data,
+            entity_data
         );
     }
 }
