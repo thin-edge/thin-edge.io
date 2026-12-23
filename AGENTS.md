@@ -11,7 +11,6 @@ thin-edge.io is an open-source, cloud-agnostic edge framework for resource-const
 - MQTT as the primary inter-process communication mechanism
 - Plugin system for extensibility
 - Designed for resource-constrained devices (low RAM, embedded Linux)
-- Minimum Rust version: 1.92
 
 ## Common Commands
 
@@ -100,62 +99,6 @@ thin-edge.io uses a **distributed actor-based architecture** where components co
 - **Message boxes**: Type-safe channels connecting actors
 - **Builders**: Declarative actor composition with compile-time guarantees
 
-### Directory Structure
-
-```
-crates/
-├── core/               # Essential components (always included)
-│   ├── tedge/          # Main CLI binary (multicall pattern)
-│   ├── tedge_actors/   # Actor framework (minimal dependencies)
-│   ├── tedge_mapper/   # Cloud data translation engine
-│   ├── tedge_agent/    # Cloud-agnostic operations handler
-│   ├── tedge_api/      # Domain models and APIs
-│   ├── plugin_sm/      # Plugin manager for software operations
-│   ├── tedge_write/    # File writing utility
-│   └── tedge_watchdog/ # Process monitoring
-├── common/             # Utility libraries
-│   ├── mqtt_channel/   # MQTT client wrapper
-│   ├── tedge_config/   # Configuration definition
-│   ├── download/       # HTTP file download utilities
-│   ├── upload/         # HTTP file upload utilities
-│   └── ...
-├── extensions/         # Extensions of tedge_mapper and tedge_agent
-│   ├── *_mapper_ext/   # Cloud provider mappers (c8y, aws, az)
-│   ├── tedge_mqtt_ext/ # MQTT actor
-│   ├── tedge_flows/    # JavaScript flow engine (QuickJS)
-│   ├── tedge_*_ext/    # Various actor extensions
-│   └── ...
-└── tests/              # Shared testing utilities
-
-plugins/                # Plugin binaries (separate processes)
-├── tedge_apt_plugin/   # Package management (apt)
-├── c8y_*_plugin/       # Cumulocity-specific plugins
-└── tedge_file_*_plugin/# File operations plugins
-
-tests/RobotFramework/   # End-to-end system tests
-```
-
-### Main Binaries
-
-The project builds a **multicall binary** that acts as different executables based on its name or command:
-
-1. **`tedge`** - Main CLI tool
-   - Entry point: `crates/core/tedge/src/main.rs`
-   - Commands: `tedge run`, `tedge config`, `tedge cert`, etc.
-   - Can spawn mapper, agent, and other components
-
-2. **`tedge-mapper`** - Cloud protocol translator
-   - Runs as: `tedge run mapper [c8y|aws|az|collectd]`
-   - Translates between thin-edge.io data model and cloud-specific formats
-   - Each cloud provider has its own mapper implementation
-
-3. **`tedge-agent`** - Device operations handler
-   - Runs as: `tedge run agent`
-   - Handles: software management, device restart, config management and log uploads out of the box using built-in workflows
-   - Supports plugins to extend built-in operations
-   - Extensible to support other custom operations as well
-     via custom workflows
-
 ### MQTT Topic Hierarchy
 
 ```
@@ -182,19 +125,6 @@ Device → te/* topics → Mapper → Cloud-specific topics → MQTT Bridge → 
 Cloud → MQTT Bridge  → Mapper → te/* topics → Agent/Services
 ```
 
-**Mapper implementations:**
-- **c8y_mapper_ext**: Cumulocity IoT (most feature-complete)
-- **aws_mapper_ext**: AWS IoT Core (flows-based)
-- **az_mapper_ext**: Azure IoT Hub (flows-based)
-- **collectd_ext**: Collectd metrics integration
-
-**Key mapper features:**
-- Bidirectional translation (cloud ↔ device)
-- Flow-based transformations (JavaScript rules via QuickJS)
-- File upload/download coordination
-- Health monitoring and auto-reconnection
-- Operation state management
-
 ### Plugins: Process Isolation for Operations
 
 Plugins are **separate executables** (not dynamically loaded libraries) that handle specific operations.
@@ -207,14 +137,6 @@ Plugins are **separate executables** (not dynamically loaded libraries) that han
 5. Plugin writes logs to files
 6. Agent reads logs and publishes status to MQTT
 
-**Built-in plugins:**
-- `tedge-apt-plugin`: System package management
-- `tedge-file-config-plugin`: Configuration file management
-- `tedge-file-log-plugin`: Log file uploads
-- `c8y-firmware-plugin`: Firmware updates
-- `c8y-remote-access-plugin`: Remote SSH/VNC access
-- `tedge-shell-plugin`: Shell command execution (`shell_execute` operation)
-
 **Plugin benefits:**
 - Process isolation (crash safety)
 - Language flexibility (can be shell scripts)
@@ -224,13 +146,13 @@ Plugins are **separate executables** (not dynamically loaded libraries) that han
 
 ### General Guidelines
 
-Refer to @CODING_GUIDELINES.md and @CODING_STANDARDS.md.
-CODING_STANDARDS.md is what code is reviewed against.
+Refer to @CODING_GUIDELINES.md.
+@CODING_STANDARDS.md is what code is reviewed against.
 Follow all of it when writing code, including the rules tagged **(polish)**.
 
 ### Actor Development Patterns
 
-Use the `.agent/skills/add-actor` skill while creating new actors.
+Use the `.agents/skills/add-actor` skill while creating new actors.
 
 ## Testing
 
@@ -247,17 +169,6 @@ When testing actors:
 - Use `tokio::time::timeout()` to prevent hanging tests
 - Mock external dependencies (MQTT, HTTP, file system)
 - Test crash recovery and error paths
-
-### Robot Framework Tests
-
-Integration tests use Robot Framework with custom device adapters:
-- **Local adapter**: Tests against localhost
-- **Docker adapter**: Tests in containers
-- **SSH adapter**: Tests on remote devices
-
-Setup requires `.env` file with cloud credentials (see `tests/RobotFramework/devdata/env.template`).
-
-Use the `.agent/skills/add-integration-test` skill while creating new tests.
 
 ## Git Workflow and Commits
 
@@ -284,13 +195,6 @@ Use the `.agent/skills/add-integration-test` skill while creating new tests.
 - Dependencies must be compatible with Apache 2.0
 - Keep dependencies synchronized across workspace crates
 
-## Rust Conventions
-
-- **Error handling**: Use `#[derive(Debug, thiserror::Error)]` with `#[from]` and `#[error(transparent)]` for error type composition
-- **Workspace deps**: All crates use `{ workspace = true }` for version, edition, and license; lints centralized with `[lints] workspace = true`
-- **Safety**: `#![forbid(unsafe_code)]` in all crates
-- **Release profile**: `opt-level = "z"`, LTO enabled, symbol stripping (optimized for embedded)
-
 ## Markdown style
 
 When writing or editing Markdown documents, use [semantic line breaks](https://sembr.org/):
@@ -314,8 +218,6 @@ GitHub shows every line break in them, so write each paragraph on a single line.
 
 ### Test Issues
 
-- **Integration tests fail**: Ensure `.env` file is configured with valid cloud credentials
-- **Robot Framework not found**: Run `just setup-integration-test`
 - **Tests hang**: Check that local MQTT broker (rumqttd) is running and port 1883 is available
 
 ## Additional Resources
