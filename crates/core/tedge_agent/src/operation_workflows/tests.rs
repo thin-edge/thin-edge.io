@@ -2408,6 +2408,168 @@ on_success = "successful"
 }
 
 #[tokio::test]
+async fn the_output_of_a_sub_operation_reads_the_entity_data() {
+    let TestHandler {
+        mut mqtt_box,
+        mut actor_handle,
+        ..
+    } = spawn_workflow_actor(
+        Arc::new(TempTedgeDir::new()),
+        "device/main//",
+        vec![
+            (
+                "deploy.toml".to_string(),
+                DEPLOY_WRITING_ENTITY_DATA_IN_SUB_OPERATION_OUTPUT.to_string(),
+            ),
+            ("check.toml".to_string(), CHECK.to_string()),
+        ],
+        FakeEntityStore::Entities(vec![EntityMetadata::main_device(Some(
+            "test-device".into(),
+        ))]),
+    )
+    .await
+    .unwrap();
+
+    mqtt_box
+        .send(MqttMessage::new(
+            &Topic::new_unchecked("te/device/main///cmd/deploy/1"),
+            r#"{"status":"init"}"#,
+        ))
+        .await
+        .unwrap();
+
+    // The MQTT broker sends the sub-command back to the agent
+    let sub_topic = "te/device/main///cmd/check/sub:deploy:1";
+    let sub_command =
+        recv_command_state_with_status(&mut mqtt_box, &mut actor_handle, sub_topic, "init").await;
+    mqtt_box
+        .send(MqttMessage::new(
+            &Topic::new_unchecked(sub_topic),
+            sub_command.to_string(),
+        ))
+        .await
+        .unwrap();
+
+    let command = recv_command_state_with_status(
+        &mut mqtt_box,
+        &mut actor_handle,
+        "te/device/main///cmd/deploy/1",
+        "successful",
+    )
+    .await;
+
+    assert_eq!(command["id"], json!("test-device"));
+}
+
+#[tokio::test]
+async fn a_finished_sub_command_is_cleared_when_the_output_fails_to_read_the_entity_data() {
+    let TestHandler {
+        mut mqtt_box,
+        mut actor_handle,
+        ..
+    } = spawn_workflow_actor(
+        Arc::new(TempTedgeDir::new()),
+        "device/child01//",
+        vec![
+            (
+                "deploy.toml".to_string(),
+                DEPLOY_WRITING_ENTITY_DATA_IN_SUB_OPERATION_OUTPUT.to_string(),
+            ),
+            ("check.toml".to_string(), CHECK.to_string()),
+        ],
+        FakeEntityStore::Entities(vec![]),
+    )
+    .await
+    .unwrap();
+
+    mqtt_box
+        .send(MqttMessage::new(
+            &Topic::new_unchecked("te/device/child01///cmd/deploy/1"),
+            r#"{"status":"init"}"#,
+        ))
+        .await
+        .unwrap();
+
+    // The MQTT broker sends the sub-command back to the agent
+    let sub_topic = "te/device/child01///cmd/check/sub:deploy:1";
+    let sub_command =
+        recv_command_state_with_status(&mut mqtt_box, &mut actor_handle, sub_topic, "init").await;
+    mqtt_box
+        .send(MqttMessage::new(
+            &Topic::new_unchecked(sub_topic),
+            sub_command.to_string(),
+        ))
+        .await
+        .unwrap();
+    recv_command_state_with_status(
+        &mut mqtt_box,
+        &mut actor_handle,
+        "te/device/child01///cmd/deploy/1",
+        "failed",
+    )
+    .await;
+
+    let message = mqtt_box.recv().await.unwrap();
+    assert_eq!(message.topic.name, sub_topic);
+    assert!(message.payload_bytes().is_empty(), "{message:?}");
+}
+
+#[tokio::test]
+async fn a_finished_sub_command_is_cleared_when_the_agent_restarts_before_clearing_it() {
+    let tmp_dir = Arc::new(TempTedgeDir::new());
+    tmp_dir
+        .dir("running-operations")
+        .file("workflows")
+        .with_raw_content(
+            r#"{
+                "version": "V1",
+                "commands": {
+                    "te/device/main///cmd/deploy/1": {
+                        "unix_timestamp": 1700000000,
+                        "status": "failed",
+                        "payload": { "status": "failed", "reason": "The entity is not registered" }
+                    },
+                    "te/device/main///cmd/check/sub:deploy:1": {
+                        "unix_timestamp": 1700000000,
+                        "status": "successful",
+                        "payload": { "status": "successful" }
+                    }
+                }
+            }"#,
+        );
+
+    let TestHandler {
+        mut mqtt_box,
+        mut actor_handle,
+        ..
+    } = spawn_workflow_actor(
+        tmp_dir,
+        "device/main//",
+        vec![
+            (
+                "deploy.toml".to_string(),
+                DEPLOY_WRITING_ENTITY_DATA_IN_SUB_OPERATION_OUTPUT.to_string(),
+            ),
+            ("check.toml".to_string(), CHECK.to_string()),
+        ],
+        FakeEntityStore::Entities(vec![EntityMetadata::main_device(Some(
+            "test-device".into(),
+        ))]),
+    )
+    .await
+    .unwrap();
+
+    let sub_topic = "te/device/main///cmd/check/sub:deploy:1";
+    while let Some(message) =
+        recv_or_fail_on_actor_exit(&mut mqtt_box, &mut actor_handle, "the sub-command clear").await
+    {
+        if message.topic.name == sub_topic && message.payload_bytes().is_empty() {
+            break;
+        }
+    }
+}
+
+#[tokio::test]
 async fn restarting_the_agent_restarts_the_process_once() {
     let TestHandler {
         tmp_dir,
@@ -3371,6 +3533,32 @@ on_exec = "awaiting_sub_command"
 action = "await-operation-completion"
 on_success = "successful"
 on_error = "failed"
+"#;
+
+const DEPLOY_WRITING_ENTITY_DATA_IN_SUB_OPERATION_OUTPUT: &str = r#"
+operation = "deploy"
+
+[init]
+action = "proceed"
+on_success = "executing"
+
+[executing]
+operation = "check"
+on_exec = "awaiting_sub_command"
+
+[awaiting_sub_command]
+action = "await-operation-completion"
+output.id = "${.entity.@id}"
+on_success = "successful"
+on_error = "failed"
+"#;
+
+const CHECK: &str = r#"
+operation = "check"
+
+[init]
+action = "proceed"
+on_success = "successful"
 "#;
 
 const LOCK_AND_UNLOCK_HELD_IN_EXECUTING: &str = r#"

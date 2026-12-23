@@ -515,25 +515,8 @@ impl WorkflowActor {
         let action = match self.workflow_repository.get_action(&state) {
             Ok(ControlFlow::Continue(action)) => action,
             Ok(ControlFlow::Break(part)) => {
-                let (request_type, data) = match part {
-                    EntityDataPart::CoreMetadata => {
-                        (EntityLookupRequest::Metadata, "core metadata")
-                    }
-                    EntityDataPart::Twin => (EntityLookupRequest::Twin, "twin data"),
-                };
-                let command = CommandAwaitingEntityLookup {
-                    request_type,
-                    operation,
-                    cmd_id,
-                    state,
-                };
-                if self.start_entity_lookup(target.clone(), command) {
-                    log_file
-                        .log_info(&format!(
-                            "Reading the {data} of {target}, then running this step again"
-                        ))
-                        .await;
-                }
+                self.request_entity_data(target, operation, cmd_id, state, part, &mut log_file)
+                    .await;
                 return Ok(());
             }
             Err(WorkflowExecutionError::UnknownStep { operation, step }) => {
@@ -554,6 +537,16 @@ impl WorkflowActor {
 
         match action {
             OperationAction::Clear => {
+                // A finished command never runs its await step again, so nothing else clears its finished sub-command
+                if let Some(sub_state) = self
+                    .workflow_repository
+                    .sub_command_state(&state)
+                    .filter(|sub_state| sub_state.is_finished())
+                    .cloned()
+                {
+                    self.publish_command_state(sub_state.clear(), &mut log_file)
+                        .await?;
+                }
                 if let Some(invoking_command) =
                     self.workflow_repository.invoking_command_state(&state)
                 {
@@ -932,7 +925,25 @@ impl WorkflowActor {
                                     "=> {sub_operation} sub-operation is successful"
                                 ))
                                 .await;
-                            let sub_cmd_output = output_excerpt.extract_value_from(&sub_state);
+                            // This command reads and keeps the entity data, and the sub-command targets the same entity
+                            let mut output_state = sub_state.clone();
+                            output_state.entity_data = state.entity_data.clone();
+                            let sub_cmd_output =
+                                match output_excerpt.try_extract_value_from(&output_state) {
+                                    ControlFlow::Continue(output) => output,
+                                    ControlFlow::Break(part) => {
+                                        self.request_entity_data(
+                                            target,
+                                            operation,
+                                            cmd_id,
+                                            state,
+                                            part,
+                                            &mut log_file,
+                                        )
+                                        .await;
+                                        return Ok(());
+                                    }
+                                };
                             state
                                 .update_with_json(sub_cmd_output)
                                 .update(handlers.on_success)
@@ -1158,6 +1169,35 @@ impl WorkflowActor {
                 self.capabilities.shell_execute
             }
             _ => true,
+        }
+    }
+
+    /// Request the entity data part that the current step of a command needs, to run this step again with the data
+    async fn request_entity_data(
+        &mut self,
+        target: EntityTopicId,
+        operation: OperationType,
+        cmd_id: String,
+        state: GenericCommandState,
+        part: EntityDataPart,
+        log_file: &mut CommandLog,
+    ) {
+        let (request_type, data) = match part {
+            EntityDataPart::CoreMetadata => (EntityLookupRequest::Metadata, "core metadata"),
+            EntityDataPart::Twin => (EntityLookupRequest::Twin, "twin data"),
+        };
+        let command = CommandAwaitingEntityLookup {
+            request_type,
+            operation,
+            cmd_id,
+            state,
+        };
+        if self.start_entity_lookup(target.clone(), command) {
+            log_file
+                .log_info(&format!(
+                    "Reading the {data} of {target}, then running this step again"
+                ))
+                .await;
         }
     }
 }
