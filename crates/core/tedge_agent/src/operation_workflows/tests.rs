@@ -12,6 +12,7 @@ use crate::Capabilities;
 use serde_json::json;
 use std::process::Output;
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::time::Duration;
 use tedge_actors::test_helpers::FakeServerBox;
 use tedge_actors::test_helpers::MessageReceiverExt;
@@ -1926,6 +1927,53 @@ async fn a_sub_operation_is_triggered_on_the_same_entity_as_the_calling_command(
 }
 
 #[tokio::test]
+async fn a_service_command_does_not_read_its_registration_data_again() {
+    let TestHandler {
+        mut mqtt_box,
+        mut actor_handle,
+        entity_store_requests,
+        ..
+    } = spawn_workflow_actor(
+        Arc::new(TempTedgeDir::new()),
+        "device/main//",
+        vec![(
+            "service-restart.toml".to_string(),
+            SERVICE_RESTART_PASSING_REGISTRATION_DATA.to_string(),
+        )],
+        FakeEntityStore::Entities(vec![EntityMetadata::new(
+            "device/main/service/collectd".parse().unwrap(),
+            EntityType::Service,
+        )
+        .with_parent("device/main//".parse().unwrap())]),
+    )
+    .await
+    .unwrap();
+
+    mqtt_box
+        .send(MqttMessage::new(
+            &Topic::new_unchecked("te/device/main/service/collectd/cmd/restart/1"),
+            r#"{"status":"init"}"#,
+        ))
+        .await
+        .unwrap();
+
+    let sub_command = recv_command_state_with_status(
+        &mut mqtt_box,
+        &mut actor_handle,
+        "te/device/main/service/collectd/cmd/software_update/sub:restart:1",
+        "init",
+    )
+    .await;
+
+    assert_eq!(sub_command["parent"], json!("device/main//"));
+    let requests = entity_store_requests.lock().unwrap();
+    assert!(
+        matches!(requests.as_slice(), [EntityStoreRequest::Get(_)]),
+        "{requests:?}"
+    );
+}
+
+#[tokio::test]
 async fn restarting_the_agent_restarts_the_process_once() {
     let TestHandler {
         tmp_dir,
@@ -2401,6 +2449,7 @@ struct TestHandler {
     script_box: TimedMessageBox<
         SimpleMessageBox<RequestEnvelope<Execute, std::io::Result<Output>>, NoMessage>,
     >,
+    entity_store_requests: Arc<Mutex<Vec<EntityStoreRequest>>>,
 }
 
 /// A fake entity store, answering the entity lookups of the workflow actor
@@ -2414,9 +2463,17 @@ enum FakeEntityStore {
 }
 
 impl FakeEntityStore {
-    async fn serve(self, mut store: FakeServerBox<EntityStoreRequest, EntityStoreResponse>) {
+    async fn serve(
+        self,
+        requests: Arc<Mutex<Vec<EntityStoreRequest>>>,
+        mut store: FakeServerBox<EntityStoreRequest, EntityStoreResponse>,
+    ) {
         let mut failed_once = false;
         while let Some(EntityStoreRequest::Get(target)) = store.recv().await {
+            requests
+                .lock()
+                .unwrap()
+                .push(EntityStoreRequest::Get(target.clone()));
             let response = match &self {
                 FakeEntityStore::Unresponsive => continue,
                 // Any response other than `Get` fails the lookup
@@ -2560,7 +2617,8 @@ async fn spawn_workflow_actor_with_sudo(
     let inotify_box = inotify_builder.build().with_timeout(TEST_TIMEOUT_MS);
     let script_box = script_builder.build().with_timeout(TEST_TIMEOUT_MS);
 
-    tokio::spawn(entity_store.serve(entity_store_builder.build()));
+    let entity_store_requests = Arc::new(Mutex::new(Vec::new()));
+    tokio::spawn(entity_store.serve(entity_store_requests.clone(), entity_store_builder.build()));
 
     let workflow_actor = workflow_actor_builder.build();
     let tmp_dir_guard = Arc::clone(&tmp_dir);
@@ -2582,6 +2640,7 @@ async fn spawn_workflow_actor_with_sudo(
         config_box,
         sync_signal_box,
         script_box,
+        entity_store_requests,
     })
 }
 
@@ -2844,6 +2903,25 @@ on_success = "executing"
 
 [executing]
 operation = "software_update"
+on_exec = "awaiting_sub_command"
+
+[awaiting_sub_command]
+action = "await-operation-completion"
+on_success = "successful"
+on_error = "failed"
+"#;
+
+const SERVICE_RESTART_PASSING_REGISTRATION_DATA: &str = r#"
+operation = "restart"
+type = "service"
+
+[init]
+action = "proceed"
+on_success = "executing"
+
+[executing]
+operation = "software_update"
+input.parent = "${.entity.@parent}"
 on_exec = "awaiting_sub_command"
 
 [awaiting_sub_command]

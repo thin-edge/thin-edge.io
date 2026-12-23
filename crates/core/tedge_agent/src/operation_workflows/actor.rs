@@ -21,6 +21,7 @@ use tedge_actors::MessageReceiver;
 use tedge_actors::RuntimeError;
 use tedge_actors::Sender;
 use tedge_actors::UnboundedLoggingReceiver;
+use tedge_api::entity::EntityMetadata;
 use tedge_api::entity::EntityType;
 use tedge_api::mqtt_topics::Channel;
 use tedge_api::mqtt_topics::EntityTopicError;
@@ -74,7 +75,7 @@ pub struct InternalCommandState(GenericCommandState);
 #[derive(Debug)]
 pub struct ResolvedCommandTarget {
     command_topic: String,
-    entity_type: Option<EntityType>,
+    entity_metadata: Option<EntityMetadata>,
 }
 
 pub(crate) struct CommandAwaitingLookup {
@@ -346,10 +347,10 @@ impl WorkflowActor {
         let mut sender = self.resolved_target_sender.sender_clone();
         let own_device = self.device_topic_id.clone();
         tokio::spawn(async move {
-            let entity_type = service_of_device(&mut entity_store, &own_device, &target).await;
+            let entity_metadata = service_of_device(&mut entity_store, &own_device, &target).await;
             let resolved = ResolvedCommandTarget {
                 command_topic,
-                entity_type,
+                entity_metadata,
             };
             if sender.send(resolved).await.is_err() {
                 debug!("The command addressed to {target} is dropped, as the workflow actor has stopped");
@@ -361,12 +362,14 @@ impl WorkflowActor {
         &mut self,
         resolved: ResolvedCommandTarget,
     ) -> Result<(), RuntimeError> {
-        let Some(command) = self.pending_lookups.remove(&resolved.command_topic) else {
+        let Some(mut command) = self.pending_lookups.remove(&resolved.command_topic) else {
             return Ok(());
         };
-        let Some(entity_type) = resolved.entity_type else {
+        let Some(entity_metadata) = resolved.entity_metadata else {
             return Ok(());
         };
+        let entity_type = entity_metadata.r#type;
+        command.state.entity_data.core_metadata = Some(Box::new(entity_metadata));
         self.apply_external_update(
             entity_type,
             command.operation,
@@ -1095,13 +1098,13 @@ async fn service_of_device(
     entity_store: &mut EntityStoreClient,
     own_device: &EntityTopicId,
     target: &EntityTopicId,
-) -> Option<EntityType> {
+) -> Option<EntityMetadata> {
     match entity_store.get_with_retries(target).await {
         Ok(Some(entity))
             if entity.r#type == EntityType::Service
                 && entity.parent.as_ref() == Some(own_device) =>
         {
-            Some(EntityType::Service)
+            Some(entity)
         }
         Ok(Some(entity)) => {
             debug!(
