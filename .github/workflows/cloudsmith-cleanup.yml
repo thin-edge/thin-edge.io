@@ -3,6 +3,22 @@ name: cloudsmith-cleanup
 on:
   # trigger manually
   workflow_dispatch:
+    inputs:
+      keep:
+        description: Number of most recent development versions to keep (empty for 50, unless max_age is set)
+        required: false
+        default: ""
+        type: string
+      max_age:
+        description: Only remove versions older than this many days (empty for no age limit)
+        required: false
+        default: ""
+        type: string
+      dry_run:
+        description: Only show what would be removed
+        required: false
+        default: false
+        type: boolean
   # run automatically every Monday at 01:00 UTC
   schedule:
   - cron: "0 1 * * 1"
@@ -22,7 +38,17 @@ jobs:
         with:
           python-version: '3.x'
       - name: Delete old packages
+        # The inputs are passed through env rather than expanded into the script,
+        # so their values cannot be run as shell code
         run: |
-          ./ci/admin/cloudsmith_admin.sh cleanup
+          args=(--yes)
+          if [ -n "$KEEP" ]; then args+=(--keep "$KEEP"); fi
+          if [ -n "$MAX_AGE" ]; then args+=(--max-age "$MAX_AGE"); fi
+          if [ "$DRY_RUN" = true ]; then args+=(--dry-run); fi
+          ./ci/admin/cloudsmith_cleanup.py "${args[@]}"
         env:
           PUBLISH_TOKEN: ${{ secrets.PUBLISH_TOKEN }}
+          # Empty on scheduled runs, which then keep the 50 most recent versions
+          KEEP: ${{ inputs.keep }}
+          MAX_AGE: ${{ inputs.max_age }}
+          DRY_RUN: ${{ inputs.dry_run }}
