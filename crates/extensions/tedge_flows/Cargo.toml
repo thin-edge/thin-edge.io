@@ -17,7 +17,7 @@ glob = { workspace = true }
 humantime = { workspace = true }
 path-clean = { workspace = true }
 rand = { workspace = true }
-rquickjs = { version = "0.11", default-features = false, features = [
+rquickjs = { version = "0.15", default-features = false, features = [
     "futures",
     "macro",
     "parallel",
@@ -40,9 +40,11 @@ uuid = { workspace = true }
 # Enable the bindgen feature for target triples whose bindings are not shipped by rquickjs.
 # Requires libclang-dev and the appropriate build toolchain for the target (e.g., libc6-dev).
 # Note: The architecture name for i686 must be 'x86'.
+# Note: The bindings shipped for armv7-unknown-linux-gnueabi(hf) are not used,
+# as a cfg expression cannot tell armv7 from the older arm targets, which have no bindings.
 # To check the configuration values for a specific target, run `rustc --print cfg --target ${TARGET}`
-[target.'cfg(not(any(all(target_os="linux",target_vendor="unknown",target_env="gnu",any(target_arch="x86_64",target_arch="x86",target_arch="aarch64",target_arch="loongarch64")),all(target_os="linux",target_vendor="unknown",target_env="musl",any(target_arch="x86_64",target_arch="aarch64",target_arch="loongarch64")),all(target_os="windows",target_vendor="pc",target_env="gnu",any(target_arch="x86_64",target_arch="x86")),all(target_os="windows",target_vendor="pc",target_env="msvc",any(target_arch="x86_64",target_arch="aarch64")),all(target_os="macos",target_vendor="apple",any(target_arch="x86_64",target_arch="aarch64")),all(target_arch="wasm32",any(target_os="wasi",target_os="wasip2")))))'.dependencies]
-rquickjs = { version = "0.11", default-features = false, features = [
+[target.'cfg(not(any(all(target_os="linux",target_vendor="unknown",target_env="gnu",any(target_arch="x86_64",target_arch="x86",target_arch="aarch64",target_arch="loongarch64",target_arch="riscv64",all(target_arch="powerpc64",target_endian="big"))),all(target_os="linux",target_vendor="unknown",target_env="musl",any(target_arch="x86_64",target_arch="aarch64",target_arch="loongarch64")),all(target_os="windows",target_vendor="pc",target_env="gnu",any(target_arch="x86_64",target_arch="x86")),all(target_os="windows",target_vendor="pc",target_env="msvc",any(target_arch="x86_64",target_arch="aarch64")),all(target_os="macos",target_vendor="apple",any(target_arch="x86_64",target_arch="aarch64")),all(target_arch="wasm32",any(target_os="wasi",target_os="wasip2")))))'.dependencies]
+rquickjs = { version = "0.15", default-features = false, features = [
     "bindgen",
 ] }
 

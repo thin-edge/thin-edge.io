@@ -204,7 +204,9 @@ rstest = "0.26"
 rumqttc = { git = "https://github.com/didier-wenzek/rumqtt", branch = "chore/upgrade-rustls-webpki", default-features = false, features = [
     "use-rustls-no-provider",
 ] }
-rumqttd = { git = "https://github.com/didier-wenzek/rumqtt", branch = "chore/upgrade-rustls-webpki" }
+rumqttd = { git = "https://github.com/didier-wenzek/rumqtt", branch = "chore/upgrade-rustls-webpki", default-features = false, features = [
+    "use-rustls",
+] }
 rustls = { version = "0.23", default-features = false, features = [
     "std",
     "tls12",

@@ -2,7 +2,7 @@ use crate::mqtt_topics::EntityTopicId;
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::HashMap;
-use std::convert::TryFrom;
+use std::str::FromStr;
 use tedge_utils::timestamp::deserialize_optional_string_or_unix_timestamp;
 use time::OffsetDateTime;
 
@@ -48,7 +48,7 @@ impl ThinEdgeAlarm {
             ThinEdgeAlarm::new(alarm_type, source)
         } else {
             // Creating an alarm
-            let tedge_alarm_data = ThinEdgeAlarmData::try_from(payload).map_err(|e| {
+            let tedge_alarm_data = ThinEdgeAlarmData::from_str(payload).map_err(|e| {
                 ThinEdgeAlarmDeserializerError::FailedToParseJsonPayload {
                     alarm_type: alarm_type.to_string(),
                     error: e.to_string(),
@@ -92,10 +92,10 @@ impl ThinEdgeAlarm {
 }
 
 /// Convert from JSON
-impl TryFrom<&str> for ThinEdgeAlarmData {
-    type Error = serde_json::error::Error;
+impl FromStr for ThinEdgeAlarmData {
+    type Err = serde_json::error::Error;
 
-    fn try_from(json: &str) -> Result<Self, Self::Error> {
+    fn from_str(json: &str) -> Result<Self, Self::Err> {
         serde_json::from_str(json)
     }
 }

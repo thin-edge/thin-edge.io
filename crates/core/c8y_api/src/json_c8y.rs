@@ -4,6 +4,7 @@ use serde::Serialize;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::fmt;
+use std::str::FromStr;
 use tedge_api::alarm::ThinEdgeAlarm;
 use tedge_api::alarm::ThinEdgeAlarmData;
 use tedge_api::commands::SoftwareListCommand;
@@ -283,7 +284,7 @@ impl C8yAlarm {
 impl C8yCreateAlarm {
     fn convert_severity(alarm_data: &ThinEdgeAlarmData) -> AlarmSeverity {
         match alarm_data.severity.clone() {
-            Some(severity) => match AlarmSeverity::try_from(severity.as_str()) {
+            Some(severity) => match AlarmSeverity::from_str(&severity) {
                 Ok(c8y_severity) => c8y_severity,
                 Err(_) => DEFAULT_ALARM_SEVERITY,
             },
@@ -318,10 +319,10 @@ pub enum AlarmSeverity {
     Warning,
 }
 
-impl TryFrom<&str> for AlarmSeverity {
-    type Error = C8yAlarmError;
+impl FromStr for AlarmSeverity {
+    type Err = C8yAlarmError;
 
-    fn try_from(value: &str) -> Result<Self, Self::Error> {
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
         match value {
             "critical" => Ok(AlarmSeverity::Critical),
             "major" => Ok(AlarmSeverity::Major),

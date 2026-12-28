@@ -50,11 +50,11 @@ impl<'js> TextEncoder {
         let buffer = array
             .arraybuffer()?
             .as_raw()
-            .ok_or(Exception::throw_message(&ctx, "ArrayBuffer is detached"))?;
+            .ok_or_else(|| Exception::throw_message(&ctx, "ArrayBuffer is detached"))?;
 
         let mut read = 0;
         let mut written = 0;
-        let max_len = buffer.len - offset;
+        let max_len = buffer.len() - offset;
         for char in string.chars() {
             let len = char.len_utf8();
             if written + len > max_len {
@@ -65,9 +65,11 @@ impl<'js> TextEncoder {
         }
 
         let bytes = &string.as_bytes()[..written];
+        // SAFETY: `offset + written` is at most the length of the buffer,
+        // and the JS engine, which could detach or reallocate it, is not called in between.
         unsafe {
             let buffer_ptr =
-                std::slice::from_raw_parts_mut(buffer.ptr.as_ptr().add(offset), written);
+                std::slice::from_raw_parts_mut(buffer.cast::<u8>().as_ptr().add(offset), written);
             buffer_ptr.copy_from_slice(bytes);
         }
 

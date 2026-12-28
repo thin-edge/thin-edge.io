@@ -56,10 +56,12 @@ impl<'js> TextDecoder {
         self.ignore_bom
     }
 
+    #[allow(unsafe_code)]
     pub fn decode(&self, ctx: Ctx<'js>, bytes: TypedArray<'js, u8>) -> Result<String> {
-        let mut bytes = bytes
-            .as_bytes()
-            .ok_or(Exception::throw_message(&ctx, "ArrayBuffer is detached"))?;
+        // SAFETY: the bytes are decoded into a Rust string before any other call to the JS engine,
+        // so the buffer cannot be modified, detached or reallocated meanwhile.
+        let mut bytes = unsafe { bytes.as_bytes() }
+            .ok_or_else(|| Exception::throw_message(&ctx, "ArrayBuffer is detached"))?;
 
         if !self.ignore_bom && bytes.get(..3) == Some(&[0xEF, 0xBB, 0xBF]) {
             bytes = &bytes[3..];

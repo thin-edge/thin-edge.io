@@ -6,6 +6,7 @@ use std::convert::TryInto;
 use std::fmt;
 use std::net::IpAddr;
 use std::net::Ipv4Addr;
+use std::str::FromStr;
 
 #[derive(thiserror::Error, Debug, Clone, PartialEq, Eq, Deserialize, Serialize, Document)]
 pub struct IpAddress(pub IpAddr);
@@ -28,10 +29,10 @@ impl Default for IpAddress {
     }
 }
 
-impl TryFrom<&str> for IpAddress {
-    type Error = InvalidIpAddress;
+impl FromStr for IpAddress {
+    type Err = InvalidIpAddress;
 
-    fn try_from(input: &str) -> Result<Self, Self::Error> {
+    fn from_str(input: &str) -> Result<Self, Self::Err> {
         input
             .parse::<IpAddr>()
             .map_err(|_| InvalidIpAddress {
@@ -74,22 +75,23 @@ mod tests {
     use std::net::IpAddr;
     use std::net::Ipv4Addr;
     use std::net::Ipv6Addr;
+    use std::str::FromStr;
 
     #[test]
     fn conversion_from_valid_ipv4_succeeds() {
-        let _loh: IpAddress = IpAddress::try_from("127.0.0.1").unwrap();
+        let _loh: IpAddress = IpAddress::from_str("127.0.0.1").unwrap();
         assert_matches!(Ipv4Addr::LOCALHOST, _loh);
     }
 
     #[test]
     fn conversion_from_valid_ipv6_succeeds() {
-        let _loh: IpAddress = IpAddress::try_from("::1").unwrap();
+        let _loh: IpAddress = IpAddress::from_str("::1").unwrap();
         assert_matches!(Ipv6Addr::LOCALHOST, _loh);
     }
 
     #[test]
     fn conversion_from_longer_integer_fails() {
-        assert_matches!(IpAddress::try_from("66000"), Err(InvalidIpAddress { .. }));
+        assert_matches!(IpAddress::from_str("66000"), Err(InvalidIpAddress { .. }));
     }
 
     #[test]
