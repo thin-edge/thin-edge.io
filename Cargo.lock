@@ -299,20 +299,6 @@ dependencies = [
 
 [[package]]
 name = "async-tungstenite"
-version = "0.25.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2cca750b12e02c389c1694d35c16539f88b8bbaa5945934fdc1b41a776688589"
-dependencies = [
- "futures-io",
- "futures-util",
- "log",
- "pin-project-lite",
- "tokio",
- "tungstenite 0.21.0",
-]
-
-[[package]]
-name = "async-tungstenite"
 version = "0.29.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ef0f7efedeac57d9b26170f72965ecfd31473ca52ca7a64e925b0b6f5f079886"
@@ -340,7 +326,6 @@ dependencies = [
  "futures",
  "pharos",
  "rustc_version",
- "tokio",
 ]
 
 [[package]]
@@ -857,12 +842,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "95832e849adfb21180ccb6826a99da14e5d266ae5c2e668e1602cf234f153797"
 
 [[package]]
-name = "byteorder"
-version = "1.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1fd0f2584146f6f2ef48085050886acf353beff7305ebd1ae69500e27c67f64b"
-
-[[package]]
 name = "bytes"
 version = "1.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -894,7 +873,7 @@ version = "2.1.1"
 dependencies = [
  "async-compat",
  "async-http-proxy",
- "async-tungstenite 0.29.1",
+ "async-tungstenite",
  "axum 0.8.9",
  "base64 0.22.1",
  "bytes",
@@ -920,7 +899,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "url",
- "ws_stream_tungstenite 0.15.1",
+ "ws_stream_tungstenite",
  "yamux",
 ]
 
@@ -4687,13 +4666,11 @@ name = "rumqttd"
 version = "0.20.0"
 source = "git+https://github.com/didier-wenzek/rumqtt?branch=chore%2Fupgrade-rustls-webpki#7ff48bb25afb4b920cd9d2cd0c37a1f6bfdc1d8e"
 dependencies = [
- "async-tungstenite 0.25.1",
  "axum 0.7.9",
  "bytes",
  "clap",
  "config",
  "flume",
- "futures-util",
  "metrics",
  "metrics-exporter-prometheus",
  "parking_lot",
@@ -4707,11 +4684,9 @@ dependencies = [
  "thiserror 1.0.69",
  "tokio",
  "tokio-rustls",
- "tokio-util",
  "tracing",
  "tracing-subscriber",
  "uuid",
- "ws_stream_tungstenite 0.13.0",
  "x509-parser 0.15.1",
 ]
 
@@ -6861,25 +6836,6 @@ dependencies = [
 
 [[package]]
 name = "tungstenite"
-version = "0.21.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9ef1a641ea34f399a848dea702823bbecfb4c486f911735368f1f137cb8257e1"
-dependencies = [
- "byteorder",
- "bytes",
- "data-encoding",
- "http 1.5.0",
- "httparse",
- "log",
- "rand 0.8.8",
- "sha1",
- "thiserror 1.0.69",
- "url",
- "utf-8",
-]
-
-[[package]]
-name = "tungstenite"
 version = "0.26.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4793cb5e56680ecbb1d843515b23b6de9a75eb04b66643e256a396d43be33c13"
@@ -7504,31 +7460,11 @@ checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
 
 [[package]]
 name = "ws_stream_tungstenite"
-version = "0.13.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a198f414f083fb19fcc1bffcb0fa0cf46d33ccfa229adf248cac12c180e91609"
-dependencies = [
- "async-tungstenite 0.25.1",
- "async_io_stream",
- "bitflags 2.13.2",
- "futures-core",
- "futures-io",
- "futures-sink",
- "futures-util",
- "pharos",
- "rustc_version",
- "tokio",
- "tracing",
- "tungstenite 0.21.0",
-]
-
-[[package]]
-name = "ws_stream_tungstenite"
 version = "0.15.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e766093c8d3c8076e389975941759367a08e65879790adcbaa022648a467fbf9"
 dependencies = [
- "async-tungstenite 0.29.1",
+ "async-tungstenite",
  "async_io_stream",
  "bitflags 2.13.2",
  "futures-core",
