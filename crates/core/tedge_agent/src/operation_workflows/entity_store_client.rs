@@ -6,11 +6,14 @@
 use crate::entity_manager::server::EntityStoreRequest;
 use crate::entity_manager::server::EntityStoreResponse;
 use reqwest::StatusCode;
+use serde_json::Map;
+use serde_json::Value;
 use std::time::Duration;
 use tedge_actors::ChannelError;
 use tedge_actors::ClientMessageBox;
 use tedge_actors::Service;
 use tedge_api::entity::EntityMetadata;
+use tedge_api::entity_store;
 use tedge_api::http_url::EntityStoreUrls;
 use tedge_api::mqtt_topics::EntityTopicId;
 use tracing::warn;
@@ -76,32 +79,15 @@ impl EntityStoreClient {
         &mut self,
         topic_id: &EntityTopicId,
     ) -> Result<Option<EntityMetadata>, EntityStoreClientError> {
-        let mut delays = RETRY_DELAYS.iter();
-        loop {
-            match self.get(topic_id).await {
-                Ok(entity) => return Ok(entity),
-                Err(err) => match delays.next() {
-                    Some(delay) => {
-                        warn!("Failed to read the registration data of {topic_id}, retrying in {delay:?}: {err}");
-                        tokio::time::sleep(*delay).await;
-                    }
-                    None => return Err(err),
-                },
-            }
-        }
+        self.with_retries("registration data", topic_id, Self::get)
+            .await
     }
 
     pub async fn get(
         &mut self,
         topic_id: &EntityTopicId,
     ) -> Result<Option<EntityMetadata>, EntityStoreClientError> {
-        match tokio::time::timeout(LOOKUP_TIMEOUT, self.fetch(topic_id)).await {
-            Ok(entity) => entity,
-            Err(_elapsed) => Err(EntityStoreClientError::Timeout {
-                topic_id: topic_id.clone(),
-                timeout: LOOKUP_TIMEOUT,
-            }),
-        }
+        self.with_timeout(topic_id, Self::fetch).await
     }
 
     async fn fetch(
@@ -130,6 +116,90 @@ impl EntityStoreClient {
                     }),
                 }
             }
+        }
+    }
+
+    pub async fn get_twin_with_retries(
+        &mut self,
+        topic_id: &EntityTopicId,
+    ) -> Result<Option<Map<String, Value>>, EntityStoreClientError> {
+        self.with_retries("twin data", topic_id, Self::get_twin)
+            .await
+    }
+
+    async fn get_twin(
+        &mut self,
+        topic_id: &EntityTopicId,
+    ) -> Result<Option<Map<String, Value>>, EntityStoreClientError> {
+        self.with_timeout(topic_id, Self::fetch_twin).await
+    }
+
+    async fn fetch_twin(
+        &mut self,
+        topic_id: &EntityTopicId,
+    ) -> Result<Option<Map<String, Value>>, EntityStoreClientError> {
+        match self {
+            EntityStoreClient::Local(store) => {
+                let request = EntityStoreRequest::GetTwinFragments(topic_id.clone());
+                match store.await_response(request).await? {
+                    EntityStoreResponse::GetTwinFragments(Ok(twin)) => Ok(Some(twin)),
+                    EntityStoreResponse::GetTwinFragments(Err(
+                        entity_store::Error::UnknownEntity(_),
+                    )) => Ok(None),
+                    _ => Err(EntityStoreClientError::UnexpectedResponse {
+                        topic_id: topic_id.clone(),
+                    }),
+                }
+            }
+
+            EntityStoreClient::Remote { urls, http } => {
+                let response = http.get(urls.for_twin(topic_id)).send().await?;
+                match response.status() {
+                    StatusCode::NOT_FOUND => Ok(None),
+                    status if status.is_success() => Ok(Some(response.json().await?)),
+                    status => Err(EntityStoreClientError::UnexpectedStatus {
+                        url: response.url().to_string(),
+                        status,
+                    }),
+                }
+            }
+        }
+    }
+
+    async fn with_retries<T>(
+        &mut self,
+        data: &str,
+        topic_id: &EntityTopicId,
+        mut request: impl AsyncFnMut(&mut Self, &EntityTopicId) -> Result<T, EntityStoreClientError>,
+    ) -> Result<T, EntityStoreClientError> {
+        let mut delays = RETRY_DELAYS.iter();
+        loop {
+            match request(self, topic_id).await {
+                Ok(value) => return Ok(value),
+                Err(err) => {
+                    match delays.next() {
+                        Some(delay) => {
+                            warn!("Failed to read the {data} of {topic_id}, retrying in {delay:?}: {err}");
+                            tokio::time::sleep(*delay).await;
+                        }
+                        None => return Err(err),
+                    }
+                }
+            }
+        }
+    }
+
+    async fn with_timeout<T>(
+        &mut self,
+        topic_id: &EntityTopicId,
+        request: impl AsyncFnOnce(&mut Self, &EntityTopicId) -> Result<T, EntityStoreClientError>,
+    ) -> Result<T, EntityStoreClientError> {
+        match tokio::time::timeout(LOOKUP_TIMEOUT, request(self, topic_id)).await {
+            Ok(result) => result,
+            Err(_elapsed) => Err(EntityStoreClientError::Timeout {
+                topic_id: topic_id.clone(),
+                timeout: LOOKUP_TIMEOUT,
+            }),
         }
     }
 }
@@ -311,6 +381,79 @@ mod tests {
             entity,
             Err(EntityStoreClientError::Timeout { .. })
         ));
+    }
+
+    #[tokio::test]
+    async fn a_remote_store_returns_the_twin_fragments() {
+        let mut server = mockito::Server::new_async().await;
+        let topic_id: EntityTopicId = "device/main/service/nodered".parse().unwrap();
+        let twin = json!({"name": "Node-RED"});
+        server
+            .mock("GET", "/te/v1/entities/device/main/service/nodered/twin")
+            .with_status(200)
+            .with_body(twin.to_string())
+            .create_async()
+            .await;
+
+        let fetched = remote_client(server.host_with_port())
+            .get_twin(&topic_id)
+            .await
+            .unwrap();
+
+        assert_eq!(fetched.map(Value::Object), Some(twin));
+    }
+
+    #[tokio::test]
+    async fn a_remote_store_returns_no_twin_fragments_for_an_unknown_entity() {
+        let mut server = mockito::Server::new_async().await;
+        let topic_id: EntityTopicId = "device/main/service/unknown".parse().unwrap();
+        server
+            .mock("GET", "/te/v1/entities/device/main/service/unknown/twin")
+            .with_status(404)
+            .create_async()
+            .await;
+
+        let fetched = remote_client(server.host_with_port())
+            .get_twin(&topic_id)
+            .await
+            .unwrap();
+
+        assert_eq!(fetched, None);
+    }
+
+    #[tokio::test]
+    async fn a_local_store_returns_the_twin_fragments() {
+        let (mut client, mut store) = spawn_local_client();
+        let topic_id: EntityTopicId = "device/main/service/nodered".parse().unwrap();
+        let twin = Map::from_iter([("name".to_string(), json!("Node-RED"))]);
+
+        let lookup = tokio::spawn(async move { client.get_twin(&topic_id).await });
+
+        store.recv().await.unwrap();
+        store
+            .send(EntityStoreResponse::GetTwinFragments(Ok(twin.clone())))
+            .await
+            .unwrap();
+
+        assert_eq!(lookup.await.unwrap().unwrap(), Some(twin));
+    }
+
+    #[tokio::test]
+    async fn a_local_store_returns_no_twin_fragments_for_an_unknown_entity() {
+        let (mut client, mut store) = spawn_local_client();
+        let topic_id: EntityTopicId = "device/main/service/unknown".parse().unwrap();
+
+        let lookup = tokio::spawn(async move { client.get_twin(&topic_id).await });
+
+        store.recv().await.unwrap();
+        store
+            .send(EntityStoreResponse::GetTwinFragments(Err(
+                entity_store::Error::UnknownEntity("device/main/service/unknown".to_string()),
+            )))
+            .await
+            .unwrap();
+
+        assert_eq!(lookup.await.unwrap().unwrap(), None);
     }
 
     fn remote_client(authority: String) -> EntityStoreClient {

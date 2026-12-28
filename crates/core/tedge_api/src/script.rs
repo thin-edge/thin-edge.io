@@ -1,4 +1,6 @@
+use crate::substitution::EntityDataPart;
 use crate::substitution::Record;
+use crate::substitution::TryRecord;
 use serde::de::Error;
 use serde::Deserialize;
 use serde::Deserializer;
@@ -6,6 +8,7 @@ use serde::Serialize;
 use serde::Serializer;
 use std::fmt::Display;
 use std::fmt::Formatter;
+use std::ops::ControlFlow;
 use std::str::FromStr;
 
 /// A parsed Unix command line
@@ -26,6 +29,22 @@ impl ShellScript {
             command: record.inject_values_into_template(&self.command),
             args: record.inject_values_into_templates(&self.args),
         }
+    }
+
+    /// Injects values from a record that may not hold all its values yet.
+    ///
+    /// [`Self::inject_values`] is for a record that holds all its values.
+    /// When a template needs entity data that the record does not hold yet,
+    /// this function returns the first missing part of the entity data, instead of a script (see [`TryRecord`]).
+    /// For example, `${.entity.twin.name}` gives [`EntityDataPart::Twin`] if the record holds no twin data yet.
+    pub fn try_inject_values(
+        &self,
+        record: &impl TryRecord,
+    ) -> ControlFlow<EntityDataPart, ShellScript> {
+        ControlFlow::Continue(ShellScript {
+            command: record.try_inject_values_into_template(&self.command)?,
+            args: record.try_inject_values_into_templates(&self.args)?,
+        })
     }
 }
 

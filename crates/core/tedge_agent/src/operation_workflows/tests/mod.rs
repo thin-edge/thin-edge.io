@@ -12,6 +12,7 @@ use crate::Capabilities;
 use serde_json::json;
 use std::process::Output;
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::time::Duration;
 use tedge_actors::test_helpers::FakeServerBox;
 use tedge_actors::test_helpers::MessageReceiverExt;
@@ -43,6 +44,7 @@ use tedge_api::commands::SoftwareRequestResponseSoftwareList;
 use tedge_api::commands::SoftwareUpdateCommandPayload;
 use tedge_api::entity::EntityMetadata;
 use tedge_api::entity::EntityType;
+use tedge_api::entity_store;
 use tedge_api::mqtt_topics::EntityTopicId;
 use tedge_api::mqtt_topics::MqttSchema;
 use tedge_api::mqtt_topics::OperationType;
@@ -72,6 +74,8 @@ use tedge_uploader_ext::UploadResponse;
 use tedge_utils::paths::TedgePaths;
 use test_case::test_case;
 use tokio::task::JoinHandle;
+
+mod entity_lookup;
 
 const TEST_TIMEOUT_MS: Duration = Duration::from_millis(3000);
 
@@ -1088,15 +1092,15 @@ fn builtin_workflows_are_valid_operation_workflows() {
     for (name, definition) in [
         (
             "device_profile.toml",
-            include_str!("../resources/device_profile.toml"),
+            include_str!("../../resources/device_profile.toml"),
         ),
         (
             "shell_execute.toml",
-            include_str!("../resources/shell_execute.toml"),
+            include_str!("../../resources/shell_execute.toml"),
         ),
         (
             "service_control.toml",
-            include_str!("../resources/service_control.toml"),
+            include_str!("../../resources/service_control.toml"),
         ),
     ] {
         toml::from_str::<OperationWorkflows>(definition)
@@ -1116,7 +1120,7 @@ async fn a_shell_command_failure_reason_is_kept_when_its_job_files_cannot_be_rem
         "device/main//",
         vec![(
             "shell_execute.toml".to_string(),
-            include_str!("../resources/shell_execute.toml").to_string(),
+            include_str!("../../resources/shell_execute.toml").to_string(),
         )],
         FakeEntityStore::Entities(vec![]),
     )
@@ -2401,6 +2405,7 @@ struct TestHandler {
     script_box: TimedMessageBox<
         SimpleMessageBox<RequestEnvelope<Execute, std::io::Result<Output>>, NoMessage>,
     >,
+    entity_store_requests: Arc<Mutex<Vec<EntityStoreRequest>>>,
 }
 
 /// A fake entity store, answering the entity lookups of the workflow actor
@@ -2414,24 +2419,42 @@ enum FakeEntityStore {
 }
 
 impl FakeEntityStore {
-    async fn serve(self, mut store: FakeServerBox<EntityStoreRequest, EntityStoreResponse>) {
+    async fn serve(
+        self,
+        requests: Arc<Mutex<Vec<EntityStoreRequest>>>,
+        mut store: FakeServerBox<EntityStoreRequest, EntityStoreResponse>,
+    ) {
         let mut failed_once = false;
-        while let Some(EntityStoreRequest::Get(target)) = store.recv().await {
+        while let Some(request) = store.recv().await {
+            let (EntityStoreRequest::Get(target) | EntityStoreRequest::GetTwinFragments(target)) =
+                &request
+            else {
+                break;
+            };
+            let target = target.clone();
+            let twin_requested = matches!(request, EntityStoreRequest::GetTwinFragments(_));
+            requests.lock().unwrap().push(request);
             let response = match &self {
                 FakeEntityStore::Unresponsive => continue,
-                // Any response other than `Get` fails the lookup
+                // Any response other than the requested one fails the lookup
                 FakeEntityStore::Failing => EntityStoreResponse::Ok,
                 FakeEntityStore::FailingOnce(_) if !failed_once => {
                     failed_once = true;
                     EntityStoreResponse::Ok
                 }
                 FakeEntityStore::Entities(entities) | FakeEntityStore::FailingOnce(entities) => {
-                    EntityStoreResponse::Get(
-                        entities
-                            .iter()
-                            .find(|entity| entity.topic_id == target)
-                            .cloned(),
-                    )
+                    let entity = entities.iter().find(|entity| entity.topic_id == target);
+                    if twin_requested {
+                        EntityStoreResponse::GetTwinFragments(
+                            entity
+                                .map(|entity| entity.twin_data.clone())
+                                .ok_or_else(|| {
+                                    entity_store::Error::UnknownEntity(target.to_string())
+                                }),
+                        )
+                    } else {
+                        EntityStoreResponse::Get(entity.cloned())
+                    }
                 }
             };
             if store.send(response).await.is_err() {
@@ -2560,7 +2583,8 @@ async fn spawn_workflow_actor_with_sudo(
     let inotify_box = inotify_builder.build().with_timeout(TEST_TIMEOUT_MS);
     let script_box = script_builder.build().with_timeout(TEST_TIMEOUT_MS);
 
-    tokio::spawn(entity_store.serve(entity_store_builder.build()));
+    let entity_store_requests = Arc::new(Mutex::new(Vec::new()));
+    tokio::spawn(entity_store.serve(entity_store_requests.clone(), entity_store_builder.build()));
 
     let workflow_actor = workflow_actor_builder.build();
     let tmp_dir_guard = Arc::clone(&tmp_dir);
@@ -2582,6 +2606,7 @@ async fn spawn_workflow_actor_with_sudo(
         config_box,
         sync_signal_box,
         script_box,
+        entity_store_requests,
     })
 }
 

@@ -1,7 +1,9 @@
 use crate::mqtt_topics::Channel;
+use crate::substitution::EntityDataPart;
 use crate::workflow::*;
 use on_disk::OnDiskCommandBoard;
 use serde::Serialize;
+use std::ops::ControlFlow;
 use std::string::ToString;
 use tracing::error;
 use tracing::info;
@@ -212,7 +214,7 @@ impl WorkflowSupervisor {
     pub fn get_action(
         &self,
         command_state: &GenericCommandState,
-    ) -> Result<OperationAction, WorkflowExecutionError> {
+    ) -> Result<ControlFlow<EntityDataPart, OperationAction>, WorkflowExecutionError> {
         let Some(operation_name) = command_state.operation() else {
             return Err(WorkflowExecutionError::InvalidCmdTopic {
                 topic: command_state.topic.name.clone(),
@@ -302,7 +304,7 @@ impl WorkflowSupervisor {
         let command_id = &command_state.topic;
         if let Some(current_state) = self.get_state(command_id.as_ref()) {
             let new_state = command_state.merge_into(current_state.clone());
-            if let Ok(current_action) = self.get_action(current_state) {
+            if let Ok(ControlFlow::Continue(current_action)) = self.get_action(current_state) {
                 return current_action.adapt_builtin_response(new_state);
             } else {
                 return new_state;
@@ -374,13 +376,13 @@ impl WorkflowSupervisor {
         let epoch = format!("{}.{}", timestamp.unix_timestamp(), timestamp.millisecond());
         let command = command.with_key_value("resumed_at", &epoch);
         match action {
-            OperationAction::AwaitingAgentRestart(handlers) => {
+            ControlFlow::Continue(OperationAction::AwaitingAgentRestart(handlers)) => {
                 Some(command.update(handlers.on_success))
             }
 
             // A builtin operation is awaited, but its request was only held in memory by the builtin actor
             // and has been lost on restart. A software list request is safe to be sent again.
-            OperationAction::AwaitOperationCompletion(_, _)
+            ControlFlow::Continue(OperationAction::AwaitOperationCompletion(_, _))
                 if self.sub_command_state(&command).is_none() =>
             {
                 match self.builtin_operation_trigger_state(&command) {
@@ -672,7 +674,11 @@ mod tests {
             .unwrap();
         assert_eq!(device_cmd.workflow_version(), Some("device-version"));
         assert_eq!(
-            workflows.get_action(&device_cmd).unwrap(),
+            workflows
+                .get_action(&device_cmd)
+                .unwrap()
+                .continue_value()
+                .unwrap(),
             OperationAction::MoveTo("device_step".into())
         );
 
@@ -688,7 +694,11 @@ mod tests {
             .unwrap();
         assert_eq!(service_cmd.workflow_version(), Some("service-version"));
         assert_eq!(
-            workflows.get_action(&service_cmd).unwrap(),
+            workflows
+                .get_action(&service_cmd)
+                .unwrap()
+                .continue_value()
+                .unwrap(),
             OperationAction::MoveTo("service_step".into())
         );
     }
@@ -867,7 +877,11 @@ mod tests {
             let resumed = workflows.load_pending_commands(board);
 
             assert_eq!(resumed.len(), 1);
-            let action = workflows.get_action(&resumed[0]).unwrap();
+            let action = workflows
+                .get_action(&resumed[0])
+                .unwrap()
+                .continue_value()
+                .unwrap();
             assert!(
                 matches!(
                     &action,
@@ -903,6 +917,18 @@ mod tests {
             resumed[0].status, "executing",
             "the command might have been awaiting the sub-operation, not the builtin software_list"
         );
+    }
+
+    #[test]
+    fn a_command_needing_entity_data_not_read_yet_is_resumed_unchanged() {
+        let mut workflows = register_workflows(&[SCRIPT_WITH_ENTITY_DATA_WORKFLOW]);
+        let cmd_topic = "te/device/main///cmd/restart/robot-1";
+        let board = command_board(vec![pending_command(cmd_topic, "executing")]);
+
+        let resumed = workflows.load_pending_commands(board);
+
+        assert_eq!(resumed.len(), 1);
+        assert_eq!(resumed[0].status, "executing");
     }
 
     /// A software_list workflow awaiting from the same state either the builtin operation or a sub-operation
@@ -995,6 +1021,24 @@ on_exec = "restarting"
 
 [restarting]
 action = "await-operation-completion"
+on_success = "successful"
+
+[successful]
+action = "cleanup"
+
+[failed]
+action = "cleanup"
+"#;
+
+    const SCRIPT_WITH_ENTITY_DATA_WORKFLOW: &str = r#"
+operation = "restart"
+
+[init]
+action = "proceed"
+on_success = "executing"
+
+[executing]
+script = "/etc/tedge/operations/restart.sh ${.entity.@type}"
 on_success = "successful"
 
 [successful]

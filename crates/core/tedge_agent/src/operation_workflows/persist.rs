@@ -2,10 +2,12 @@ use anyhow::Context;
 use camino::Utf8Path;
 use camino::Utf8PathBuf;
 use std::collections::HashMap;
+use std::ops::ControlFlow;
 use tedge_api::entity::EntityType;
 use tedge_api::mqtt_topics::EntityTopicId;
 use tedge_api::mqtt_topics::MqttSchema;
 use tedge_api::mqtt_topics::OperationType;
+use tedge_api::substitution::EntityDataPart;
 use tedge_api::workflow::supervisor::WorkflowSource;
 use tedge_api::workflow::version_is_builtin;
 use tedge_api::workflow::CommandBoard;
@@ -562,7 +564,7 @@ impl WorkflowRepository {
     pub fn get_action(
         &self,
         command_state: &GenericCommandState,
-    ) -> Result<OperationAction, WorkflowExecutionError> {
+    ) -> Result<ControlFlow<EntityDataPart, OperationAction>, WorkflowExecutionError> {
         self.workflows.get_action(command_state)
     }
 

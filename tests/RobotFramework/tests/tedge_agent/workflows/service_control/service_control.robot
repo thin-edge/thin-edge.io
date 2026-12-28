@@ -63,6 +63,18 @@ The control workflow can restart tedge-agent
     Should Not Be Equal    ${pid_before}    ${pid_after}
     Execute Command    tedge mqtt pub --retain te/device/main/service/tedge-agent/cmd/control/robot-4 ''
 
+A service workflow uses the data of the service
+    Execute Command
+    ...    tedge mqtt pub --retain te/device/main/service/sleeper/cmd/entity-data/robot-5 '{"status":"init"}'
+    ${messages}=    Should Have MQTT Messages
+    ...    te/device/main/service/sleeper/cmd/entity-data/robot-5
+    ...    message_pattern=.*successful.*
+    ...    maximum=1
+    Should Contain    ${messages[0]}    item="topic_id":"device/main/service/sleeper"
+    Should Contain    ${messages[0]}    item="type":"service"
+    Should Contain    ${messages[0]}    item="name":"sleeper"
+    Execute Command    tedge mqtt pub --retain te/device/main/service/sleeper/cmd/entity-data/robot-5 ''
+
 
 *** Keywords ***
 Custom Setup
@@ -74,5 +86,7 @@ Custom Setup
 
     Transfer To Device    ${CURDIR}/probe.toml    /etc/tedge/operations/
     Transfer To Device    ${CURDIR}/service_probe.toml    /etc/tedge/operations/
+    Transfer To Device    ${CURDIR}/service_entity_data.toml    /etc/tedge/operations/
+    Transfer To Device    ${CURDIR}/../echo-as-json.sh    /etc/tedge/operations/
 
     Register Entity    device/main/service/sleeper    service    device/main//
