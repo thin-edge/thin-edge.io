@@ -140,7 +140,8 @@ jobs:
           - armv7-unknown-linux-musleabihf
           - arm-unknown-linux-musleabihf
           - arm-unknown-linux-musleabi
-          - armv5te-unknown-linux-musleabi
+          # TODO: Add armv5te-unknown-linux-musleabi (build_with: clang) back once rquickjs compiles for it.
+          # rquickjs 0.15.0 uses AtomicU64, which this target doesn't have.
           - x86_64-unknown-linux-musl
           - i686-unknown-linux-musl
           - riscv64gc-unknown-linux-musl
@@ -168,10 +169,10 @@ jobs:
             host_os: ubuntu-24.04
             cargo_options: --no-run
 
-          - target: armv5te-unknown-linux-musleabi
-            build_with: clang
-            host_os: ubuntu-24.04
-            cargo_options: --no-run
+          # - target: armv5te-unknown-linux-musleabi
+          #   build_with: clang
+          #   host_os: ubuntu-24.04
+          #   cargo_options: --no-run
 
           - target: x86_64-unknown-linux-musl
             build_with: auto
