@@ -17,7 +17,13 @@ The review is read-only: it never edits files, formats code, checks out branches
 **Input**:
 
 - A PR number or URL (`/pr-review 4363`) → **PR mode**.
-- Nothing, or a base ref (`/pr-review`, `/pr-review origin/release-1.5`) → **local mode**, for reviewing your own branch before opening a PR. The base defaults to `main` on the remote for `thin-edge/thin-edge.io` (often `upstream` when `origin` is a fork).
+- Nothing (`/pr-review`) → check whether the current branch has an open PR:
+  `gh pr view --json number,author,headRefOid,state` and `gh api user --jq .login`.
+  - The PR is open and someone else opened it → **PR mode** for that PR number.
+    Say so in one line.
+    If `HEAD` is not the PR's `headRefOid`, or the working tree has uncommitted changes, also say that the review covers the PR as pushed, not the local changes.
+  - Otherwise (no PR, a closed PR, or your own PR) → **local mode**.
+- A base ref (`/pr-review origin/release-1.5`) → **local mode**, for reviewing your own branch before opening a PR. The base defaults to `main` on the remote for `thin-edge/thin-edge.io` (often `upstream` when `origin` is a fork).
 
 ## Process
 
@@ -49,7 +55,7 @@ git log <base>..HEAD
 ```
 
 Sub-agents read files from the working tree, and must also read each untracked file in full.
-If `gh pr view` finds an open PR for this branch, say so in one line and carry on in local mode.
+If the branch has an open PR of your own, say so in one line and carry on in local mode.
 
 In both modes, `CODING_STANDARDS.md` and the skills are read from the working tree:
 the review applies your checkout's standards, whichever version the change was written against.

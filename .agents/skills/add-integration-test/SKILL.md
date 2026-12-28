@@ -44,13 +44,6 @@ description: Write a Robot Framework integration test for thin-edge.io. Use when
    - Tedge agent: `journalctl -f -u tedge-agent`
    - Complete MQTT message trace: `mqtt-log --output ndjson`
 
-## Notes
-
-- **Device adapters**: `docker` (CI default), `ssh` (remote devices), `local` (localhost)
-- **Environment**: `.env` file with cloud credentials (template at `tests/RobotFramework/devdata/env.template`)
-- Thin Edge specific test keywords are defined in `tests/RobotFramework/libraries/ThinEdgeIO/ThinEdgeIO.py`
-- Shared variables/resources in `tests/RobotFramework/resources/common.resource`
-
 ## Reference Files
 
 Read these for patterns:

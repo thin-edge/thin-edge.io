@@ -1,5 +1,7 @@
 # Integration Test Reference
 
+Use the `.agents/skills/add-integration-test` skill while creating new tests.
+
 ## Directory Organization
 
 Tests are organized by feature area under `tests`:

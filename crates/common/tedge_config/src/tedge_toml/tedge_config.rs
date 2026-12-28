@@ -464,6 +464,8 @@ pub static READABLE_KEYS: Lazy<Vec<(Cow<'static, str>, doku::Type)>> = Lazy::new
     struct_field_paths(None, &fields)
 });
 
+// The `///` doc comment on each field is the help text users see in `tedge config`,
+// so write it for users, not for developers.
 define_tedge_config! {
     #[tedge_config(reader(skip))]
     config: {
