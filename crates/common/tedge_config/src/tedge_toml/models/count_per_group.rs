@@ -72,7 +72,7 @@ impl FromStr for CountPerGroup {
             return Ok(Self::default());
         }
         let pairs: Result<Vec<_>, NotCountPerGroup> =
-            value.split(',').map(GroupCountPair::try_from).collect();
+            value.split(',').map(GroupCountPair::from_str).collect();
         Ok(pairs?.into())
     }
 }
@@ -104,10 +104,10 @@ struct GroupCountPair {
     count: u32,
 }
 
-impl<'a> TryFrom<&'a str> for GroupCountPair {
-    type Error = NotCountPerGroup;
+impl FromStr for GroupCountPair {
+    type Err = NotCountPerGroup;
 
-    fn try_from(value: &'a str) -> Result<Self, Self::Error> {
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
         let value = value.trim();
         let value = value.strip_prefix('"').unwrap_or(value);
         let value = value.strip_suffix('"').unwrap_or(value);
@@ -133,7 +133,7 @@ impl TryFrom<String> for GroupCountPair {
     type Error = NotCountPerGroup;
 
     fn try_from(val: String) -> Result<Self, Self::Error> {
-        Self::try_from(val.as_str())
+        Self::from_str(&val)
     }
 }
 

@@ -539,7 +539,7 @@ impl Plugin for ExternalPluginCommand {
             let max_packages = usize::try_from(self.max_packages).unwrap_or(0);
             let last_char = match max_packages {
                 0 => 0,
-                _ => String::from_utf8(filtered_output.as_slice().to_vec())
+                _ => String::from_utf8(filtered_output.to_vec())
                     .unwrap_or_default()
                     .char_indices()
                     .filter(|(_, c)| *c == '\n')
