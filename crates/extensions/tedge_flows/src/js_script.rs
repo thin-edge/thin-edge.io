@@ -395,8 +395,160 @@ export function onMessage(message) {
     }
 
     #[tokio::test]
+    async fn keeps_processing_messages_after_a_microtask_throws() {
+        let js = r#"
+export function onMessage(message) {
+    queueMicrotask(() => { throw new Error("first"); });
+    queueMicrotask(() => { throw new Error("second"); });
+    return message;
+}
+        "#;
+        let (runtime, mut script) = runtime_with(js).await;
+
+        let input = Message::new("topic", "payload");
+        for _ in 0..3 {
+            assert_eq!(
+                script
+                    .on_message(&runtime, SystemTime::now(), &input)
+                    .await
+                    .unwrap(),
+                vec![input.clone()]
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn runs_the_remaining_microtasks_after_one_throws() {
+        let js = r#"
+let completed = 0;
+export function onMessage(message) {
+    const payload = `${completed}`;
+    queueMicrotask(() => { throw new Error("oops"); });
+    queueMicrotask(() => { completed += 1; });
+    return { topic: message.topic, payload };
+}
+        "#;
+        let (runtime, mut script) = runtime_with(js).await;
+
+        let input = Message::new("topic", "payload");
+        for completed in ["0", "1", "2"] {
+            assert_eq!(
+                script
+                    .on_message(&runtime, SystemTime::now(), &input)
+                    .await
+                    .unwrap(),
+                vec![Message::new("topic", completed)]
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn returns_messages_even_if_a_microtask_throws_while_awaiting() {
+        let js = r#"
+export async function onMessage(message) {
+    queueMicrotask(() => { throw new Error("oops"); });
+    await null;
+    return message;
+}
+        "#;
+        let (runtime, mut script) = runtime_with(js).await;
+
+        let input = Message::new("topic", "payload");
+        assert_eq!(
+            script
+                .on_message(&runtime, SystemTime::now(), &input)
+                .await
+                .unwrap(),
+            vec![input]
+        );
+    }
+
+    #[tokio::test]
+    async fn returns_messages_without_waiting_for_the_remaining_microtasks() {
+        let js = r#"
+export async function onMessage(message) {
+    await null;
+    const output = { topic: message.topic, payload: "returned" };
+    queueMicrotask(() => { output.payload = "updated too late"; });
+    return output;
+}
+        "#;
+        let (runtime, mut script) = runtime_with(js).await;
+
+        let input = Message::new("topic", "payload");
+        assert_eq!(
+            script
+                .on_message(&runtime, SystemTime::now(), &input)
+                .await
+                .unwrap(),
+            vec![Message::new("topic", "returned")]
+        );
+    }
+
+    #[tokio::test]
+    async fn returns_messages_even_if_a_microtask_throws_after_resolving_them() {
+        let js = r#"
+export function onMessage(message) {
+    return new Promise((resolve) => {
+        queueMicrotask(() => { resolve(message); throw new Error("oops"); });
+    });
+}
+        "#;
+        let (runtime, mut script) = runtime_with(js).await;
+
+        let input = Message::new("topic", "payload");
+        assert_eq!(
+            script
+                .on_message(&runtime, SystemTime::now(), &input)
+                .await
+                .unwrap(),
+            vec![input]
+        );
+    }
+
+    #[tokio::test]
+    async fn reports_the_exception_that_prevents_a_promise_from_settling() {
+        let js = r#"
+export function onMessage(message) {
+    return new Promise((resolve) => {
+        queueMicrotask(() => { throw new Error("never resolved"); });
+    });
+}
+        "#;
+        let (runtime, mut script) = runtime_with(js).await;
+
+        let input = Message::new("topic", "payload");
+        let error = script
+            .on_message(&runtime, SystemTime::now(), &input)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("never resolved"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn processes_waiting_messages_before_running_microtasks() {
+        let js = r#"
+let completed = 0;
+export function onMessage() {
+    queueMicrotask(() => { completed += 1; });
+    return completed;
+}
+        "#;
+        let (runtime, _) = runtime_with(js).await;
+        let on_message = || runtime.call_function("toml|1|js", "onMessage", vec![]);
+
+        // Both requests are sent before the JS worker has a chance to run
+        let (first, second) = tokio::join!(on_message(), on_message());
+        assert_eq!(first.unwrap(), JsonValue::Number(0.into()));
+        assert_eq!(second.unwrap(), JsonValue::Number(0.into()));
+
+        // The microtasks are run once there is no more waiting message
+        assert_eq!(on_message().await.unwrap(), JsonValue::Number(2.into()));
+    }
+
+    #[tokio::test]
     async fn memory_eager_loop() {
-        let js = r#"export function onMessage(msg) { var s = "foo"; while(true) { s += s; }; };"#;
+        let js = r#"export function onMessage(msg) { const a = []; while(true) { a.push(new Uint8Array(1024 * 1024)); }; };"#;
         let (runtime, mut script) = runtime_with(js).await;
 
         let input = Message::new("topic", "payload");

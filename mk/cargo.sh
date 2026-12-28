@@ -109,6 +109,8 @@ case $target in
     use_clang=1
     MUSL_SYSROOT_DIR="$HOME/.musl-cross/arm-unknown-linux-musleabi/arm-unknown-linux-musleabi/sysroot"
     rustflags_self_contained="$rustflags_self_contained -Clink-arg=--sysroot=$MUSL_SYSROOT_DIR -Clink-arg=-L${MUSL_SYSROOT_DIR}/usr/lib"
+    # rquickjs-sys links with libatomic on targets without 64-bit atomics, and it is not in usr/lib
+    rustflags_self_contained="$rustflags_self_contained -Clink-arg=-L${MUSL_SYSROOT_DIR}/lib"
     export CARGO_TARGET_ARMV5TE_UNKNOWN_LINUX_MUSLEABI_RUSTFLAGS="$rustflags_self_contained"
     export CARGO_TARGET_ARMV5TE_UNKNOWN_LINUX_MUSLEABI_RUNNER="$qemu_arm_gnueabi"
     # TODO: target does not support atomics so it is disabled however the code needs to be checked if this will causes problems

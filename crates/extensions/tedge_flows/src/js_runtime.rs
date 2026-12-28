@@ -7,7 +7,9 @@ use camino::Utf8Path;
 use rquickjs::module::Evaluated;
 use rquickjs::Ctx;
 use rquickjs::Error;
+use rquickjs::FromJs;
 use rquickjs::Module;
+use rquickjs::Promise;
 use std::collections::HashMap;
 use std::sync::atomic::AtomicUsize;
 use std::time::Duration;
@@ -263,27 +265,59 @@ impl JsWorker {
     }
 
     async fn run(mut self, store: FlowContextHandle) {
-        rquickjs::async_with!(self.context => |ctx| {
-            js_lib::console::init(&ctx);
-            js_lib::crypto::init(&ctx);
-            js_lib::text_decoder::init(&ctx);
-            js_lib::text_encoder::init(&ctx);
-            store.init(&ctx);
-            let mut modules = JsModules::new();
-            while let Some(request) = self.requests.recv().await {
-                match request {
-                    JsRequest::LoadModule{name, source, sender, imports} => {
-                        let result = modules.load_module(ctx.clone(), name, source, imports).await;
-                        let _ = sender.send(result);
-                    }
-                    JsRequest::CallFunction{module, function, args, sender} => {
-                        let result = modules.call_function(ctx.clone(), module, function, args).await;
-                        let _ = sender.send(result);
+        let result = self
+            .context
+            .async_with(async |ctx| {
+                js_lib::console::init(&ctx);
+                js_lib::crypto::init(&ctx);
+                js_lib::text_decoder::init(&ctx);
+                js_lib::text_encoder::init(&ctx);
+                store.init(&ctx);
+                let mut modules = JsModules::new();
+                loop {
+                    let request = match self.requests.try_recv() {
+                        Ok(request) => request,
+                        Err(_) => {
+                            // A job that fails outside this closure cancels it, which would stop the worker.
+                            // So no job is left in the queue when the worker waits for the next request.
+                            drain_jobs(&ctx);
+                            match self.requests.recv().await {
+                                Some(request) => request,
+                                None => break,
+                            }
+                        }
+                    };
+                    match request {
+                        JsRequest::LoadModule {
+                            name,
+                            source,
+                            sender,
+                            imports,
+                        } => {
+                            let result = modules
+                                .load_module(ctx.clone(), name, source, imports)
+                                .await;
+                            let _ = sender.send(result);
+                        }
+                        JsRequest::CallFunction {
+                            module,
+                            function,
+                            args,
+                            sender,
+                        } => {
+                            let result = modules
+                                .call_function(ctx.clone(), module, function, args)
+                                .await;
+                            let _ = sender.send(result);
+                        }
                     }
                 }
-            }
-        })
-        .await
+            })
+            .await;
+
+        if let Err(err) = result {
+            tracing::error!(target: "flows", "The JS runtime stopped unexpectedly: {err}");
+        }
     }
 }
 
@@ -313,7 +347,7 @@ impl<'js> JsModules<'js> {
         let module = Module::declare(ctx.clone(), name.clone(), source)
             .map_err(|err| LoadError::from_js(&ctx, err))?;
         let (module, p) = module.eval().map_err(|err| LoadError::from_js(&ctx, err))?;
-        let () = p.finish().map_err(|err| LoadError::from_js(&ctx, err))?;
+        let () = finish_promise(&p).map_err(|err| LoadError::from_js(&ctx, err))?;
 
         let mut exports = vec![];
         for import in imports {
@@ -367,6 +401,53 @@ impl<'js> JsModules<'js> {
         debug!(target: "flows", "execute({module_name}.{function}) => {r:?}");
         r.map_err(|err| LoadError::from_js(&ctx, err))
     }
+}
+
+/// Runs all the pending JS jobs, such as promise reactions and `queueMicrotask` callbacks
+///
+/// A job that throws is logged and doesn't prevent the remaining jobs from running.
+fn drain_jobs(ctx: &Ctx<'_>) {
+    while let Err(failure) = ctx.drain_jobs() {
+        let err = match failure.into_value(ctx) {
+            Ok(exception) => ctx.throw(exception),
+            Err(err) => err,
+        };
+        log_job_failure(&LoadError::from_js(ctx, err));
+    }
+}
+
+/// Runs the pending JS jobs until the promise is settled and returns its outcome
+///
+/// Contrary to [`Promise::finish`], an exception thrown by a job is only reported
+/// if the promise is never settled, as this job might be the one that had to settle it.
+pub(crate) fn finish_promise<'js, T: FromJs<'js>>(promise: &Promise<'js>) -> rquickjs::Result<T> {
+    let ctx = promise.ctx();
+    let mut last_exception = None;
+    loop {
+        match promise.finish() {
+            Err(Error::Exception) => {
+                // Either the promise has been rejected or a job failed
+                let exception = ctx.catch();
+                if let Some(outcome) = promise.result() {
+                    return outcome;
+                }
+                let err = ctx.throw(exception.clone());
+                log_job_failure(&LoadError::from_js(ctx, err));
+                last_exception = Some(exception);
+            }
+            Err(Error::WouldBlock) => {
+                return Err(match last_exception {
+                    Some(exception) => ctx.throw(exception),
+                    None => Error::WouldBlock,
+                });
+            }
+            outcome => return outcome,
+        }
+    }
+}
+
+fn log_job_failure(err: &LoadError) {
+    tracing::warn!(target: "flows", "Uncaught exception in a JS job: {err}");
 }
 
 impl LoadError {

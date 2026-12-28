@@ -24,6 +24,8 @@ TARGETS_NO_BINDGEN=(
     "i686-unknown-linux-gnu"
     "aarch64-unknown-linux-gnu"
     "loongarch64-unknown-linux-gnu"
+    "riscv64gc-unknown-linux-gnu"
+    "powerpc64-unknown-linux-gnu"
     "x86_64-unknown-linux-musl"             # our build target
     "aarch64-unknown-linux-musl"            # our build target
     "loongarch64-unknown-linux-musl"
@@ -45,6 +47,8 @@ TARGETS_WITH_BINDGEN=(
     "armv5te-unknown-linux-musleabi"
     "riscv64gc-unknown-linux-musl"
     "i686-unknown-linux-musl"
+    "armv7-unknown-linux-gnueabihf"
+    "powerpc64le-unknown-linux-gnu"
 )
 
 errors=0

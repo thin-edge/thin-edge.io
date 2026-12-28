@@ -2,6 +2,7 @@ use crate::flow::epoch_ms;
 use crate::flow::from_epoch_ms;
 use crate::flow::FlowError;
 use crate::flow::Message;
+use crate::js_runtime::finish_promise;
 use crate::Transport;
 use rquickjs::Ctx;
 use rquickjs::FromJs;
@@ -337,11 +338,12 @@ impl<'js> FromJs<'js> for JsonValue {
 }
 
 impl JsonValue {
+    #[allow(unsafe_code)]
     fn from_js_value(value: Value<'_>) -> rquickjs::Result<Self> {
         if let Some(promise) = value.as_promise() {
             // Beware checking the value is a promise must be done first
             // as a promise can also be used as an object
-            return promise.finish();
+            return finish_promise(promise);
         }
         if let Some(b) = value.as_bool() {
             return Ok(JsonValue::Bool(b));
@@ -360,7 +362,9 @@ impl JsonValue {
         }
         if let Some(object) = value.as_object() {
             if let Some(bytes) = object.as_typed_array::<u8>() {
-                let bytes = bytes.as_bytes().unwrap_or_default().to_vec();
+                // SAFETY: the bytes are copied before any other call to the JS engine,
+                // so the buffer cannot be modified, detached or reallocated meanwhile.
+                let bytes = unsafe { bytes.as_bytes() }.unwrap_or_default().to_vec();
                 return Ok(JsonValue::Bytes(bytes));
             }
         }
