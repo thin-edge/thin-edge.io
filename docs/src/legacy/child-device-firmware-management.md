@@ -139,7 +139,7 @@ Handling firmware update requests on a child device is a 7-step process:
 1. Publish the capability to handle firmware updates.
 1. Subscribe to, and receive firmware update requests via MQTT
 1. Send an "executing" operation status update to acknowledge the receipt of the request via MQTT
-1. Download the firmware file update from the URL received in the request via HTTP
+1. Download the firmware file update from the URL received in the request via HTTP or HTTPS
 1. Apply the firmware file update on the child device
 1. Send a "successful" operation status update via MQTT
 
@@ -153,7 +153,7 @@ The MQTT APIs are exposed via port 1883 and the HTTP APIs are exposed via port 8
 When the child device connector is running directly on the external child device,
 the MQTT and HTTP APIs of %%te%% need to be accessed over the network using its IP address and ports,
 which are configured using the tedge config settings `mqtt.client.host` or `mqtt.client.port` for MQTT
-and `http.address` and `http.port` for HTTP.
+and `http.client.host` and `http.client.port` for HTTP.
 
 ### Capability Registration {#registration}
 
@@ -191,7 +191,7 @@ These requests arrive in the following JSON format:
   "attempt": 1,
   "name": "{FIRMWARE_NAME}",
   "version": "{FIRMWARE_VERSION}",
-  "url":"http://{TEDGE_HTTP_ADDRESS}:{TEDGE_HTTP_PORT}/te/v1/files/tedge-child/firmware_update/{FILE_ID}",
+  "url":"{SCHEME}://{TEDGE_HTTP_ADDRESS}:{TEDGE_HTTP_PORT}/te/v1/files/tedge-child/firmware_update/{FILE_ID}",
   "sha256":"{FIRMWARE_FILE_SHA256}"
 }
 ```
@@ -217,6 +217,7 @@ The fields in the request are describe below.
 |attempt| This `attempt` count can be used to differentiate between fresh requests and re-sent requests, as this `attempt` count will be higher than `1` if the same request is resent from %%te%% on rare occasions (e.g: %%te%% gets restarted while the child device is processing a firmware request).|
 |name| Name of the firmware package|
 |version| Version of the firmware package|
+|url| The URL to download the firmware file from, served by the file transfer service of %%te%%. The `{SCHEME}` is `https` when the file transfer service uses HTTPS (`http.cert_path` and `http.key_path` are set), and `http` otherwise.|
 |sha256| The SHA-256 checksum of the firmware binary served in the `url` which can be used to verify the integrity of the downloaded package post-download.|
 
 ### Execution Notification
@@ -251,6 +252,14 @@ mosquitto_pub -h {TEDGE_DEVICE_IP} -t "tedge/{CHILD_ID}/commands/res/firmware_up
 
 After sending this status message, the connector must download the firmware file
 from the `url` received in the request with an HTTP GET request.
+When the `url` uses `https`, the connector must trust the certificate of the file transfer service,
+configured with `http.cert_path` on the main device,
+for example by installing it in the trust store of the child device.
+The certificate must also be valid for the host in the `url`, which is set by `http.client.host`:
+its subject alternative names must include that host name or IP address.
+If the file transfer service also requires certificate-based authentication,
+the connector must present a client certificate that the main device trusts.
+See [HTTPS and authenticated access](../references/file-transfer-service.md#https-and-authenticated-access).
 Validating the integrity of the downloaded package by matching its SHA-256 hash value
 against the `sha256` checksum received in the request is highly recommended.
 
@@ -369,7 +378,9 @@ The following keywords are used in the following section for brevity:
 * `FIRMWARE_CACHE_PATH`: `$TEDGE_DATA_PATH/cache`
 * `FIRMWARE_OP_PATH`: `$TEDGE_DATA_PATH/firmware`
 * `FILE_TRANSFER_REPO`: `$TEDGE_DATA_PATH/file-transfer`
-* `TEDGE_HTTP_ADDRESS`: The combination of tedge configs `http.address`:`http.port`
+* `TEDGE_HTTP_ADDRESS`: The combination of tedge configs `http.client.host`:`http.client.port`
+* `SCHEME`: `https` when the file transfer service uses HTTPS (`http.cert_path` and `http.key_path` are set),
+  and `http` otherwise
 * `OP_ID`: An operation ID
 * `FILE_ID`: A firmware file id derived from the SHA-256 digest of the firmware url
 
@@ -395,14 +406,14 @@ The following keywords are used in the following section for brevity:
         * `name`: Name of the firmware received in the cloud request
         * `version`: Version of the firmware received in the cloud request
         * `server_url`: The firmware URL received in the cloud request
-        * `tedge_url`: The file-transfer service entry URL for the downloaded firmware file (`http://$TEDGE_HTTP_ADDRESS/te/v1/files/$CHILD_DEVICE_ID/firmware_update/$FILE_ID`)
+        * `tedge_url`: The file-transfer service entry URL for the downloaded firmware file (`$SCHEME://$TEDGE_HTTP_ADDRESS/te/v1/files/$CHILD_DEVICE_ID/firmware_update/$FILE_ID`)
         * `sha256`: The SHA-256 checksum of the firmware file served via the `tedge_url`
         * `attempt`: The count that indicates if this request is being resent or not, with an initial value of `1`
     1. After creating the operation file, do a look up if the firmware file for the given url already exists
 1. The cached firmware file is published via the file-transfer repository of `tedge-agent`
    by creating a symlink to the cached firmware file is created in the file-transfer repository at
    `$FILE_TRANSFER_REPO/$CHILD_DEVICE_ID/firmware_update/$FILE_ID` making this file available via
-   the HTTP endpoint: `http://$TEDGE_HTTP_ADDRESS/te/v1/files/$CHILD_DEVICE_ID/firmware_update/$FILE_ID`.
+   the HTTP endpoint: `$SCHEME://$TEDGE_HTTP_ADDRESS/te/v1/files/$CHILD_DEVICE_ID/firmware_update/$FILE_ID`.
 1. Once the updated firmware file is published via the HTTP file transfer service,
    the plugin send the `firmware_update` request to the child device connector by publishing an MQTT message:
     * Topic: `tedge/$CHILD_DEVICE_ID/commands/req/firmware_update`
@@ -410,7 +421,7 @@ The following keywords are used in the following section for brevity:
         * `id`: A unique id generated by the plugin
         * `name`: Name of the firmware received in the cloud request
         * `version`: Version of the firmware received in the cloud request
-        * `url`: The file-transfer service entry URL(`http://$TEDGE_HTTP_ADDRESS/te/v1/files/$CHILD_DEVICE_ID/firmware_update/$FILE_ID`)
+        * `url`: The file-transfer service entry URL (`$SCHEME://$TEDGE_HTTP_ADDRESS/te/v1/files/$CHILD_DEVICE_ID/firmware_update/$FILE_ID`)
         * `sha256`: The SHA-256 checksum of the firmware file served via the `url`
         * `attempt`: The count that indicates if this request is being resent or not, starting from `1` for the original request
 1. On reception of the firmware update request on the topic `tedge/$CHILD_DEVICE_ID/commands/req/firmware_update`,

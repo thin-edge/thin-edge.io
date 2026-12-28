@@ -6,8 +6,8 @@ use c8y_api::smartrest::topic::C8yTopic;
 use camino::Utf8Path;
 use camino::Utf8PathBuf;
 
-use std::sync::Arc;
 use std::time::Duration;
+use tedge_api::http_url::FileTransferUrls;
 use tedge_api::path::DataDir;
 use tedge_config::models::TopicPrefix;
 use tedge_config::tedge_toml::mapper_config::C8yMapperConfig;
@@ -20,7 +20,7 @@ const FIRMWARE_UPDATE_RESPONSE_TOPICS: &str = "tedge/+/commands/res/firmware_upd
 #[derive(Clone, Debug)]
 pub struct FirmwareManagerConfig {
     pub tedge_device_id: String,
-    pub local_http_host: Arc<str>,
+    pub file_transfer_urls: FileTransferUrls,
     pub tmp_dir: Utf8PathBuf,
     pub data_dir: DataDir,
     pub c8y_request_topics: TopicFilter,
@@ -31,26 +31,22 @@ pub struct FirmwareManagerConfig {
 }
 
 impl FirmwareManagerConfig {
-    #[allow(clippy::too_many_arguments)]
     pub fn new(
         tedge_device_id: String,
-        local_http_host: Arc<str>,
-        local_http_port: u16,
+        file_transfer_urls: FileTransferUrls,
         tmp_dir: Utf8PathBuf,
         data_dir: DataDir,
         timeout_sec: Duration,
         c8y_prefix: TopicPrefix,
         c8y_end_point: C8yEndPoint,
     ) -> Self {
-        let local_http_host = format!("{}:{}", local_http_host, local_http_port).into();
-
         let c8y_request_topics = C8yTopic::SmartRestRequest.to_topic_filter(&c8y_prefix);
         let firmware_update_response_topics =
             TopicFilter::new_unchecked(FIRMWARE_UPDATE_RESPONSE_TOPICS);
 
         Self {
             tedge_device_id,
-            local_http_host,
+            file_transfer_urls,
             tmp_dir,
             data_dir,
             c8y_request_topics,
@@ -66,8 +62,7 @@ impl FirmwareManagerConfig {
         c8y_config: &C8yMapperConfig,
     ) -> Result<Self, FirmwareManagementConfigBuildError> {
         let tedge_device_id = c8y_config.device.id()?.to_string();
-        let local_http_address = tedge_config.http.client.host.clone();
-        let local_http_port = tedge_config.http.client.port;
+        let file_transfer_urls = tedge_config.http.file_transfer_urls();
         let tmp_dir = tedge_config.tmp.path.clone().into();
         let data_dir = tedge_config.data_root();
         let timeout_sec = tedge_config.firmware.child.update.timeout.duration();
@@ -77,8 +72,7 @@ impl FirmwareManagerConfig {
 
         Ok(Self::new(
             tedge_device_id,
-            local_http_address,
-            local_http_port,
+            file_transfer_urls,
             tmp_dir,
             data_dir,
             timeout_sec,
