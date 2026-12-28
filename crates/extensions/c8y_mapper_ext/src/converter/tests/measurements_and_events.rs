@@ -282,6 +282,11 @@ async fn convert_measurement_with_measurement_type(
     r#"{ "text": "Someone clicked", "time": "2020-02-02T01:02:03+05:30" }"#,
     r#"400,click_event,"Someone clicked",2020-02-02T01:02:03+05:30"#
 )]
+#[case::quotes_in_the_text(
+    "te/device/main///e/click_event",
+    r#"{ "text": "Someone clicked \"OK\"", "time": "2020-02-02T01:02:03+05:30" }"#,
+    r#"400,click_event,"Someone clicked ""OK""",2020-02-02T01:02:03+05:30"#
+)]
 #[tokio::test]
 async fn convert_event_with_known_fields_to_c8y_smartrest(
     #[case] event_topic: &str,

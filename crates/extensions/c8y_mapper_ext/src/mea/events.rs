@@ -167,9 +167,11 @@ impl EventConverter {
                 FlowError::UnsupportedMessage(format!("Fail to format timestamp as Rfc3339: {e}"))
             })?;
 
+        // Cumulocity drops the quotes of a quoted field which are not doubled
+        let text = c8y_event.text.replace('"', "\"\"");
         Ok(format!(
-            "{},{},\"{}\",{}",
-            CREATE_EVENT_SMARTREST_CODE, c8y_event.event_type, c8y_event.text, time
+            "{CREATE_EVENT_SMARTREST_CODE},{},\"{text}\",{time}",
+            c8y_event.event_type
         ))
     }
 
