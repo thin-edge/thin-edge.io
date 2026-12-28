@@ -163,3 +163,31 @@ impl AppendRemoveItem for CountPerGroup {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Debug, Deserialize)]
+    struct Config {
+        counts: CountPerGroup,
+    }
+
+    #[test]
+    fn deserializes_a_list_of_name_count_pairs() {
+        let config: Config = toml::from_str(r#"counts = ["*:5", "docker:2", "apt"]"#).unwrap();
+
+        assert_eq!(config.counts.default_count(), Some(5));
+        assert_eq!(config.counts.count("docker"), Some(2));
+        assert_eq!(config.counts.count("apt"), Some(1));
+    }
+
+    #[test]
+    fn rejects_a_list_with_an_invalid_count() {
+        let error = toml::from_str::<Config>(r#"counts = ["docker:many"]"#).unwrap_err();
+
+        assert!(error
+            .to_string()
+            .contains("Not a comma-separated list of name:count pairs"));
+    }
+}
