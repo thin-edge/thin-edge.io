@@ -169,6 +169,11 @@ jobs:
             host_os: ubuntu-24.04
             cargo_options: --no-run
 
+          # - target: armv5te-unknown-linux-musleabi
+          #   build_with: clang
+          #   host_os: ubuntu-24.04
+          #   cargo_options: --no-run
+
           - target: x86_64-unknown-linux-musl
             build_with: auto
             host_os: ubuntu-24.04
