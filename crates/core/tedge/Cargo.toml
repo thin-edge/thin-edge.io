@@ -118,10 +118,7 @@ default = ["aws", "azure", "c8y"]
 aws = ["tedge-mapper/aws"]
 azure = ["tedge-mapper/azure"]
 c8y = ["tedge-mapper/c8y"]
-mapper-config = [
-    "dep:tedge_mapper_config",
-    "dep:tedge_config_engine",
-]
+mapper-config = ["dep:tedge_mapper_config", "dep:tedge_config_engine"]
 integration-test = []
 
 
