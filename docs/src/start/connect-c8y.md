@@ -34,7 +34,11 @@ Before you try to connect your device to Cumulocity, you need:
 
 If not done yet, [install %%te%% on your device](../install/index.md).
 
-You can now use the [`tedge` command](../references/cli/index.md) to:
+There are two ways to connect the device:
+* the [guided setup](#guided-setup), a single command which asks for the settings that it needs, or
+* step by step, starting with [configuring the device](#configure-the-device).
+
+Step by step, you use the [`tedge` command](../references/cli/index.md) to:
 * [register and download the device certificate](connect-c8y.md#register-the-device-and-obtain-a-certificate),
 * [connect the device](connect-c8y.md#connect-the-device), and
 * [send your first telemetry data](#sending-your-first-telemetry-data).
@@ -43,7 +47,61 @@ You can now use the [`tedge` command](../references/cli/index.md) to:
 If you run into any errors, check the [Common errors](#common-errors) section to help diagnose and fix the problem.
 :::
 
-## Configure the device
+## Guided setup {#guided-setup}
+
+:::note
+The `tedge bootstrap` command is experimental: its flags and output may change in a future release.
+:::
+
+`tedge bootstrap` configures the device, obtains its credentials and connects it to Cumulocity.
+It performs the same steps as the rest of this page, so you don't need to do both.
+
+By default, the device certificate is requested from the Cumulocity Certificate Authority,
+which a Tenant Manager must first [enable for the tenant](../references/certificate-management.md#enable-cumulocity-certificate-authority).
+
+1. On the device, start the guided setup:
+
+    ```sh
+    sudo tedge bootstrap c8y
+    ```
+
+    If the Cumulocity URL is not configured yet, the command asks for:
+
+    * how the device obtains its credentials: press Enter to use the Cumulocity Certificate Authority
+    * the URL of your Cumulocity tenant
+    * the device id
+    * the type of the MQTT connection: press Enter to use Core MQTT
+    * a one-time password: leave it empty, unless the device has already been registered in Cumulocity
+
+    It then prints the equivalent command, which you can use with another `--device-id` to set up other devices without any questions:
+
+    <UserContext>
+
+    ```text title="Output"
+    Running: tedge bootstrap c8y --url $C8Y_URL --register c8y-ca --device-id $DEVICE_ID --set c8y.mqtt_service.enabled=false
+    ```
+
+    </UserContext>
+
+1. Open the registration URL printed by the command in a browser, and complete the device registration form
+
+    The command waits up to 10 minutes for the device to be registered.
+    It then downloads the certificate, connects the device and checks the connection.
+    The URL is not printed if you entered a one-time password, as the device is then already registered.
+
+Once the command has completed successfully, you can [send your first telemetry data](#sending-your-first-telemetry-data).
+
+If a step fails or is interrupted, run the printed command again with `sudo`: the steps that are already done are kept.
+The path of the log file is printed at the end of the run.
+
+:::tip
+Add `--dry-run` to see what the command would do without changing anything.
+:::
+
+See the [`tedge bootstrap` reference](../references/cli/tedge-bootstrap.md) for all of its options,
+and [Extend: Bootstrap](../extend/bootstrap.md) to automate or customize the process.
+
+## Configure the device {#configure-the-device}
 
 To connect the device to the Cumulocity, one needs to set the URL of your Cumulocity tenant and the root certificate as below.
 

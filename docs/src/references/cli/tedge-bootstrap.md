@@ -1,12 +1,12 @@
 ---
 title: "tedge bootstrap"
 tags: [Reference, CLI]
-sidebar_position: 12
+sidebar_position: 15
 ---
 
 # The tedge bootstrap command
 
-See [Connecting to Cumulocity](../../start/connect-c8y.md) for a walkthrough,
+See [Connecting to Cumulocity](../../start/connect-c8y.md#guided-setup) for a walkthrough,
 and [Extend: Bootstrap](../../extend/bootstrap.md) for the hooks and cloud descriptors
 by which the command is customized.
 

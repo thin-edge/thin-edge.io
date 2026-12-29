@@ -276,6 +276,28 @@ Further decisions about descriptors:
   A custom mapper's `mapper.toml` is free-form, so its descriptor may declare any key.
   A value outside the config schema is better declared as a non-secret method input,
   which a hook persists wherever the integration defines.
+* **Tedge config keys are checked when the descriptors load.**
+  An unknown key fails the run before the wizard asks its question,
+  rather than in the configure step once all the questions have been answered.
+  As for any invalid descriptor, the failure is not limited to the cloud it declares:
+  a broken package is noticed, instead of its cloud silently missing from the wizard.
+
+### The file formats evolve by addition only
+
+Cloud descriptors are shipped by mapper packages,
+which are released independently of thin-edge.io.
+Fields may be added to the descriptor format,
+but are never removed or given another meaning.
+A descriptor field that is unknown to the installed version is ignored,
+so one package can support several versions of thin-edge.io.
+Typing mistakes are caught by the JSON schema, which rejects unknown fields.
+
+Invocation files also evolve by addition only, but unknown fields are rejected:
+the file states exactly what to run,
+and ignoring a part of it would run something else.
+
+A `version` field was rejected for both formats.
+With additive changes only, it would carry no information that the fields themselves don't.
 
 ### Method parameters are inputs, not flags
 
@@ -287,12 +309,12 @@ This holds for the built-in methods too:
 the code carries no credential defaults at all,
 and a tenant's custom bootstrap credentials are just different input values.
 
-An earlier iteration had a top-level `--one-time-password` flag.
-It was removed because a per-method flag on a multi-cloud command
+A top-level `--one-time-password` flag was rejected:
+a per-method flag on a multi-cloud command
 misleads everywhere its method is not in play,
-it put a secret on the command line,
-and `--save` could not capture it.
-As an input, all three problems disappear.
+it puts a secret on the command line,
+and `--save` cannot capture it.
+An input has none of these problems.
 A generic `--cloud-arg key=value` was rejected for the same reasons.
 
 Environment-variable inputs are not visible in `--help`,
@@ -404,7 +426,7 @@ and fails with guidance when the device is not yet connected to Cumulocity.
   Its strengths (reboot-crossing steps, MQTT-observable progress)
   are not needed by the known use cases.
 * **A structured progress stream** (`--output json`, one event per phase).
-  Built and then removed:
+  No consumer needs it:
   tests assert on the exit code, the saved invocation file,
   and the resulting device state, without freezing an event schema.
   If a vendor-UI consumer needs live structured progress later,
@@ -417,17 +439,3 @@ The alternatives rejected within a decision
 (Enter/Leave transition scripts, auto-detected offline mode, an answers file,
 cloud-specific flags, registration declared in `mapper.toml`)
 are discussed in the decision that rejects them.
-
-## Open questions
-
-1. Descriptor schema versioning.
-   Cloud descriptors are API surface shared with mapper packages.
-   How is the schema versioned and evolved:
-   a `version` field, additive-only changes, or both?
-   The same question extends to the captured invocation file format,
-   which is API surface for replay files.
-2. Descriptor key validation.
-   An unknown tedge config key declared as a setting
-   currently fails at the configure step, after the wizard has asked the question.
-   Validating declared keys when the descriptors load
-   would move the failure before the wizard runs.

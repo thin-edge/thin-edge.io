@@ -466,6 +466,18 @@ The full format is described by a JSON schema,
 [`tedge-cloud-descriptor.schema.json`](https://github.com/thin-edge/thin-edge.io/blob/main/configuration/schema/tedge-cloud-descriptor.schema.json),
 which editors can use to validate and auto-complete a descriptor.
 
+Descriptors are checked when `tedge bootstrap` starts, before any question is asked.
+An invalid descriptor stops the run, whichever cloud is being bootstrapped.
+This includes a key that is not an existing %%te%% configuration key,
+where one is expected: the settings declared `global = true`,
+and all the settings and `set` tables of the built-in clouds.
+The keys of a custom mapper are not checked, as they belong to its own `mapper.toml`.
+
+Later versions of %%te%% may add fields to the format, but don't remove fields or change their meaning.
+A field that is not known to the installed version is ignored,
+so a package can use a new field and still support older versions.
+The JSON schema does reject unknown fields, so that an editor points out a mistyped name.
+
 #### Several registration methods
 
 A cloud can declare several `[[register]]` methods, one of them `default = true`.
@@ -801,6 +813,7 @@ The file is a JSON array of invocations, run in order.
 Registration inputs are captured by variable name only, never their values,
 so the variables must be set when replaying;
 every invocation of the file is checked before the first one runs.
+A field that is not listed below is rejected, rather than replaying something else than intended.
 
 ```json title="file: bootstrap.json"
 [
