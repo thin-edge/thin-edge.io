@@ -1,0 +1,7 @@
+input.mqtt.topics = ["seq/bytes"]
+
+steps = [
+]
+
+output.file.path = "/tmp/bytes.out"
+output.file.format = "bytes"
