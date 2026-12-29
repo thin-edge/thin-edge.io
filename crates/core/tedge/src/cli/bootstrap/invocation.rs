@@ -17,7 +17,11 @@ use std::collections::BTreeMap;
 /// Environment variables are listed by *name* only — secret values are
 /// never captured — so a saved invocation can be replayed with
 /// `tedge bootstrap --from <file>` given the same environment.
+///
+/// Unknown fields are rejected: ignoring one (a typo, or a field written
+/// by a later version) would replay a different run than the file describes.
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Invocation {
     pub cloud: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -51,25 +55,27 @@ impl Invocation {
     /// so the wizard teaches the automatable form of what it is about to do
     /// rather than diverging from it.
     pub fn command_line(&self) -> String {
-        let mut command = format!("tedge bootstrap {}", self.cloud);
-        let mut push = |flag: &str, value: &str| command.push_str(&format!(" {flag} {value}"));
+        // Quoted where needed, so that the command can be pasted in a shell
+        let quote = |value: &str| shell_words::quote(value).into_owned();
+        let mut command = format!("tedge bootstrap {}", quote(&self.cloud));
+        let mut push = |flag: &str, value: String| command.push_str(&format!(" {flag} {value}"));
         if let Some(profile) = &self.profile {
-            push("--profile", profile);
+            push("--profile", quote(profile));
         }
         if let Some(cloud_type) = &self.cloud_type {
-            push("--type", cloud_type);
+            push("--type", quote(cloud_type));
         }
         if let Some(url) = &self.url {
-            push("--url", url);
+            push("--url", quote(url));
         }
         if let Some(register) = &self.register {
-            push("--register", register);
+            push("--register", quote(register));
         }
         if let Some(device_id) = &self.device_id {
-            push("--device-id", device_id);
+            push("--device-id", quote(device_id));
         }
         for (key, value) in &self.set {
-            push("--set", &format!("{key}={value}"));
+            push("--set", format!("{key}={}", quote(value)));
         }
         // --clean implies --re-register, so only the wider flag is shown
         if self.clean {
@@ -155,6 +161,26 @@ mod tests {
              --register c8y-ca --device-id demo01 \
              --set c8y.profiles.prod.mqtt_service.enabled=true --clean"
         );
+    }
+
+    #[test]
+    fn the_rendered_command_quotes_values_for_the_shell() {
+        let invocation = Invocation {
+            cloud: "c8y".into(),
+            device_id: Some("my device".into()),
+            set: BTreeMap::from([("proxy.username".into(), "$user".into())]),
+            ..Default::default()
+        };
+        assert_eq!(
+            invocation.command_line(),
+            "tedge bootstrap c8y --device-id 'my device' --set proxy.username='$user'"
+        );
+    }
+
+    #[test]
+    fn unknown_fields_are_rejected_by_name() {
+        let err = parse_invocations(r#"[{"cloud": "c8y", "method": "c8y-ca"}]"#).unwrap_err();
+        assert!(format!("{err:#}").contains("method"), "{err:#}");
     }
 
     #[test]
