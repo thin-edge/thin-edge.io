@@ -2,6 +2,7 @@ use crate::entity_cache::CloudEntityMetadata;
 use crate::json::Units;
 use json_writer::JsonWriter;
 use json_writer::JsonWriterError;
+use std::borrow::Cow;
 use tedge_api::entity::EntityType;
 use tedge_api::measurement::MeasurementVisitor;
 use time::format_description;
@@ -134,6 +135,17 @@ impl<'a> C8yJsonSerializer<'a> {
     }
 }
 
+/// Cumulocity's series API restricts fragment and series names. Keep the raw
+/// names for unit lookups and allocate only when a name needs replacing.
+fn measurement_name(name: &str) -> Cow<'_, str> {
+    let invalid = |c: char| c.is_whitespace() || ".,*[]()@$".contains(c);
+    if name.contains(invalid) {
+        Cow::Owned(name.replace(invalid, "_"))
+    } else {
+        Cow::Borrowed(name)
+    }
+}
+
 impl MeasurementVisitor for C8yJsonSerializer<'_> {
     type Error = C8yJsonSerializationError;
 
@@ -190,7 +202,8 @@ impl MeasurementVisitor for C8yJsonSerializer<'_> {
                 });
             }
             _ => {
-                self.json.write_key(key)?;
+                let name = measurement_name(key);
+                self.json.write_key(&name)?;
 
                 if self.is_within_group {
                     let unit = self.group_units.and_then(|units| units.get_unit(key));
@@ -198,7 +211,7 @@ impl MeasurementVisitor for C8yJsonSerializer<'_> {
                 } else {
                     let unit = self.units.and_then(|units| units.get_unit(key));
                     self.json.write_open_obj();
-                    self.json.write_key(key)?;
+                    self.json.write_key(&name)?;
                     self.write_value_obj(value, unit)?;
                     self.json.write_close_obj();
                 }
@@ -230,7 +243,7 @@ impl MeasurementVisitor for C8yJsonSerializer<'_> {
         }
 
         self.group_units = self.units.and_then(|units| units.get_group_units(group));
-        self.json.write_key(group)?;
+        self.json.write_key(&measurement_name(group))?;
         self.json.write_open_obj();
         self.is_within_group = true;
         Ok(())
@@ -257,6 +270,52 @@ mod tests {
     use tedge_api::entity::EntityMetadata;
 
     use super::*;
+
+    #[test]
+    fn replace_only_unsupported_measurement_characters() {
+        for invalid in ".,*[]()@$ \t\n\u{a0}".chars() {
+            assert_eq!(measurement_name(&format!("a{invalid}b")), "a_b");
+        }
+        assert_eq!(measurement_name("a..b"), "a__b");
+        assert!(matches!(
+            measurement_name("T-°C_1"),
+            Cow::Borrowed("T-°C_1")
+        ));
+    }
+
+    #[test]
+    fn sanitize_measurement_names_and_keep_original_unit_lookups() -> anyhow::Result<()> {
+        let entity = CloudEntityMetadata::new(
+            "foo".into(),
+            EntityMetadata::main_device(None),
+            Default::default(),
+        );
+        let mut units = Units::from_metadata(json!({"air temp": {"unit": "°C"}}));
+        units.set_group_units("pump.1".into(), json!({"flow@rate": {"unit": "L/s"}}));
+        let mut serializer = C8yJsonSerializer::new(
+            datetime!(2021-06-22 12:00 UTC),
+            &entity,
+            "custom.type",
+            Some(&units),
+        );
+        serializer.visit_measurement("example.some.value", 12.0)?;
+        serializer.visit_measurement("air temp", 24.0)?;
+        serializer.visit_grouped_measurement("pump.1", "flow@rate", 2.0)?;
+        serializer.visit_json_property("properties", json!({"sensor.id": "id.1"}))?;
+
+        assert_json_eq!(
+            serde_json::from_str::<serde_json::Value>(&serializer.into_string()?)?,
+            json!({
+                "time": "2021-06-22T12:00:00Z",
+                "type": "custom.type",
+                "example_some_value": {"example_some_value": {"value": 12.0}},
+                "air_temp": {"air_temp": {"value": 24.0, "unit": "°C"}},
+                "pump_1": {"flow_rate": {"value": 2.0, "unit": "L/s"}},
+                "sensor.id": "id.1"
+            })
+        );
+        Ok(())
+    }
 
     #[test]
     fn serialize_single_value_message() -> anyhow::Result<()> {
