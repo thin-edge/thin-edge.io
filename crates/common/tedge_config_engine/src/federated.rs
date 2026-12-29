@@ -2,8 +2,11 @@ use std::path::Path;
 use std::path::PathBuf;
 
 use crate::defaults::validate_root_dependencies;
+use crate::defaults::EnvNote;
+use crate::defaults::ResolvedValue;
 use crate::defaults::RootRead;
 use crate::defaults::RootResolver;
+use crate::defaults::ValueOrigin;
 use crate::ops::Action;
 use crate::ops::ConfigOps;
 use crate::reflect::ConfigError;
@@ -70,6 +73,15 @@ impl FederatedConfig {
 
     /// Reads the effective value, including defaults that may fall back to root config.
     pub fn read(&self, full_key: &str) -> Result<Option<String>, ConfigError> {
+        Ok(self.resolve(full_key)?.map(|resolved| resolved.value))
+    }
+
+    /// Reads the effective value along with where it came from
+    ///
+    /// The source key is a full key, such as `mappers.c8y.url`. For a value
+    /// inherited from the root config, the origin is where the root config got
+    /// that value, so the origin is never [ValueOrigin::Root].
+    pub fn resolve(&self, full_key: &str) -> Result<Option<ResolvedValue>, ConfigError> {
         let (mount, local_key) = self.route(full_key)?;
         let root_mount = self.root_mount();
         let resolve_root = |key: &str, read: RootRead| match (root_mount, read) {
@@ -86,9 +98,37 @@ impl FederatedConfig {
         } else {
             Some(&resolve_root)
         };
+        let resolved = mount
+            .source
+            .resolve(&local_key, resolver)
+            .map_err(|e| self.contextualize(full_key, e))?;
+        let Some(resolved) = resolved else {
+            return Ok(None);
+        };
+        let (source_key, origin) = match (resolved.origin, root_mount) {
+            (ValueOrigin::Root, Some(root)) => {
+                let in_root = root
+                    .source
+                    .resolve(&resolved.source_key, None)?
+                    .expect("the root config just supplied a value for this key");
+                (in_root.source_key, in_root.origin)
+            }
+            (origin, _) => (format!("{}{}", mount.prefix, resolved.source_key), origin),
+        };
+        Ok(Some(ResolvedValue {
+            value: resolved.value,
+            source_key,
+            origin,
+        }))
+    }
+
+    /// Returns the environment variables for `full_key` that did not give
+    /// `full_key` its value, as described on [ConfigOps::env_notes]
+    pub fn env_notes(&self, full_key: &str) -> Result<Vec<EnvNote>, ConfigError> {
+        let (mount, local_key) = self.route(full_key)?;
         mount
             .source
-            .read(&local_key, resolver)
+            .env_notes(&local_key)
             .map_err(|e| self.contextualize(full_key, e))
     }
 

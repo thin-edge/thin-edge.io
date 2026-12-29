@@ -741,6 +741,254 @@ mod mapper_config_tests {
         Ok(())
     }
 
+    #[rstest::rstest]
+    #[case::mapper_file(
+        "mappers.c8y.url",
+        &[],
+        "  set in {config_dir}/mappers/c8y/mapper.toml"
+    )]
+    #[case::environment(
+        "mappers.c8y.url",
+        &[("TEDGE_C8Y_URL", "env.example.com")],
+        "  set by TEDGE_C8Y_URL"
+    )]
+    #[case::own_default("mappers.c8y.bridge.topic_prefix", &[], "  built-in default")]
+    #[case::another_mapper_key(
+        "mappers.c8y.http",
+        &[],
+        "  inherited from mappers.c8y.url\n    set in {config_dir}/mappers/c8y/mapper.toml"
+    )]
+    #[case::another_mapper_key_from_the_environment(
+        "mappers.c8y.http",
+        &[("TEDGE_C8Y_URL", "env.example.com")],
+        "  inherited from mappers.c8y.url\n    set by TEDGE_C8Y_URL"
+    )]
+    #[case::root_file(
+        "mappers.c8y.device.key_path",
+        &[],
+        "  inherited from device.key_path\n    set in {config_dir}/tedge.toml"
+    )]
+    #[case::root_environment(
+        "mappers.c8y.device.key_path",
+        &[("TEDGE_DEVICE_KEY_PATH", "/env/key.pem")],
+        "  inherited from device.key_path\n    set by TEDGE_DEVICE_KEY_PATH"
+    )]
+    #[case::root_default(
+        "mappers.c8y.device.cert_path",
+        &[],
+        "  inherited from device.cert_path\n    built-in default"
+    )]
+    fn verbose_get_says_where_the_value_comes_from(
+        #[case] key: &str,
+        #[case] env: &[(&str, &str)],
+        #[case] source: &str,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let temp_dir = tempfile::tempdir()?;
+        setup_mapper(&temp_dir, "c8y", "url = \"c8y.example.com\"\n");
+        std::fs::write(
+            temp_dir.path().join("tedge.toml"),
+            "[device]\nkey_path = \"/root/key.pem\"\n",
+        )?;
+
+        let output = config(&temp_dir, &["get", "-v", key])?
+            .envs(env.iter().copied())
+            .assert()
+            .success();
+
+        let config_dir = temp_dir.path().to_str().unwrap();
+        assert_stderr_ends_with(&output, &source.replace("{config_dir}", config_dir));
+
+        Ok(())
+    }
+
+    #[rstest::rstest]
+    #[case::then_inherited(
+        "mappers.c8y.http",
+        &[("TEDGE_C8Y_HTTP", "")],
+        "  inherited from mappers.c8y.url (TEDGE_C8Y_HTTP is empty)\n    \
+           set in {config_dir}/mappers/c8y/mapper.toml"
+    )]
+    #[case::then_own_default(
+        "mappers.c8y.bridge.topic_prefix",
+        &[("TEDGE_C8Y_BRIDGE_TOPIC_PREFIX", "")],
+        "  built-in default (TEDGE_C8Y_BRIDGE_TOPIC_PREFIX is empty)"
+    )]
+    #[case::root_key_then_default(
+        "mappers.c8y.device.key_path",
+        &[("TEDGE_DEVICE_KEY_PATH", "")],
+        "  inherited from device.key_path\n    built-in default (TEDGE_DEVICE_KEY_PATH is empty)"
+    )]
+    #[case::after_another_variable_set_it(
+        "mappers.c8y.http",
+        &[("TEDGE_MAPPERS_C8Y_HTTP", "env.example.com"), ("TEDGE_C8Y_HTTP", "")],
+        "  inherited from mappers.c8y.url (TEDGE_C8Y_HTTP is empty)\n    \
+           set in {config_dir}/mappers/c8y/mapper.toml"
+    )]
+    #[case::before_another_variable_sets_it(
+        "mappers.c8y.http",
+        &[("TEDGE_MAPPERS_C8Y_HTTP", ""), ("TEDGE_C8Y_HTTP", "env.example.com")],
+        "  set by TEDGE_C8Y_HTTP"
+    )]
+    fn verbose_get_names_an_empty_variable_that_unsets_a_key(
+        #[case] key: &str,
+        #[case] env: &[(&str, &str)],
+        #[case] source: &str,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let temp_dir = tempfile::tempdir()?;
+        setup_mapper(
+            &temp_dir,
+            "c8y",
+            "url = \"c8y.example.com\"\nhttp = \"http.example.com\"\n\
+             [bridge]\ntopic_prefix = \"custom\"\n",
+        );
+        std::fs::write(
+            temp_dir.path().join("tedge.toml"),
+            "[device]\nkey_path = \"/root/key.pem\"\n",
+        )?;
+
+        let output = config(&temp_dir, &["get", "-v", key])?
+            .envs(env.iter().copied())
+            .assert()
+            .success();
+
+        let config_dir = temp_dir.path().to_str().unwrap();
+        assert_stderr_ends_with(&output, &source.replace("{config_dir}", config_dir));
+
+        Ok(())
+    }
+
+    #[test]
+    fn verbose_get_names_the_empty_variable_that_leaves_a_key_without_a_value(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let temp_dir = tempfile::tempdir()?;
+        setup_mapper(&temp_dir, "c8y", "url = \"c8y.example.com\"\n");
+
+        let output = config(&temp_dir, &["get", "-v", "mappers.c8y.url"])?
+            .env("TEDGE_C8Y_URL", "")
+            .assert()
+            .code(1)
+            .stdout("");
+
+        assert_stderr_ends_with(
+            &output,
+            "The provided config key: 'mappers.c8y.url' is not set\n  TEDGE_C8Y_URL is empty",
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn verbose_get_names_a_variable_whose_value_was_rejected(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let temp_dir = tempfile::tempdir()?;
+        setup_mapper(&temp_dir, "c8y", "");
+
+        let output = config(&temp_dir, &["get", "-v", "mappers.c8y.proxy.bind.port"])?
+            .env("TEDGE_MAPPERS_C8Y_PROXY_BIND_PORT", "80x")
+            .assert()
+            .success()
+            .stdout("8001\n");
+
+        assert_stderr_ends_with(
+            &output,
+            "  built-in default (TEDGE_MAPPERS_C8Y_PROXY_BIND_PORT=80x is not valid: \
+             Failed to parse value: failed to parse \"80x\" as u16)",
+        );
+
+        Ok(())
+    }
+
+    #[rstest::rstest]
+    #[case::default_path("", "tedge-certificate.pem", "built-in default")]
+    #[case::path_set_in_root_file(
+        "[device]\ncert_path = \"{config_dir}/device-certs/custom.pem\"\n",
+        "custom.pem",
+        "set in {config_dir}/tedge.toml"
+    )]
+    fn verbose_get_says_which_certificate_a_device_id_is_derived_from_and_what_set_its_path(
+        #[case] tedge_toml: &str,
+        #[case] certificate: &str,
+        #[case] path_source: &str,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let temp_dir = tempfile::tempdir()?;
+        let config_dir = temp_dir.path().to_str().unwrap();
+        setup_mapper(&temp_dir, "c8y", "");
+        std::fs::write(
+            temp_dir.path().join("tedge.toml"),
+            tedge_toml.replace("{config_dir}", config_dir),
+        )?;
+        std::fs::create_dir(temp_dir.path().join("device-certs"))?;
+        tedge_command([
+            "--config-dir",
+            config_dir,
+            "cert",
+            "create",
+            "--device-id",
+            "my-device",
+        ])?
+        .assert()
+        .success();
+
+        let output = config(&temp_dir, &["get", "-v", "mappers.c8y.device.id"])?
+            .assert()
+            .success()
+            .stdout("my-device\n");
+
+        let path_source = path_source.replace("{config_dir}", config_dir);
+        assert_stderr_ends_with(
+            &output,
+            &format!(
+                "  derived from mappers.c8y.device.cert_path = \
+                 {config_dir}/device-certs/{certificate}\n    \
+                 inherited from device.cert_path\n      \
+                 {path_source}"
+            ),
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn verbose_get_prints_only_the_value_on_stdout() -> Result<(), Box<dyn std::error::Error>> {
+        let temp_dir = tempfile::tempdir()?;
+        setup_mapper(&temp_dir, "c8y", "url = \"c8y.example.com\"\n");
+
+        config(&temp_dir, &["get", "--verbose", "mappers.c8y.url"])?
+            .assert()
+            .success()
+            .stdout("c8y.example.com\n");
+
+        Ok(())
+    }
+
+    #[test]
+    fn get_without_verbose_does_not_print_the_source() -> Result<(), Box<dyn std::error::Error>> {
+        let temp_dir = tempfile::tempdir()?;
+        setup_mapper(&temp_dir, "c8y", "url = \"c8y.example.com\"\n");
+
+        config(&temp_dir, &["get", "mappers.c8y.url"])?
+            .assert()
+            .success()
+            .stderr(predicate::str::contains("mapper.toml").not());
+
+        Ok(())
+    }
+
+    #[test]
+    fn verbose_get_is_rejected_for_keys_outside_mappers() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let temp_dir = tempfile::tempdir()?;
+
+        config(&temp_dir, &["get", "-v", "device.type"])?
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains(
+                "--verbose is only supported for `mappers.*` keys, not 'device.type'",
+            ));
+
+        Ok(())
+    }
+
     #[test]
     fn unset_removes_key_from_mapper_toml() -> Result<(), Box<dyn std::error::Error>> {
         let temp_dir = tempfile::tempdir()?;
@@ -1329,6 +1577,16 @@ mod mapper_config_tests {
     ) -> Result<assert_cmd::Command, Box<dyn std::error::Error>> {
         let config_dir = temp_dir.path().to_str().unwrap();
         tedge_command(["--config-dir", config_dir, "config"].iter().chain(args))
+    }
+
+    /// Checks the last lines on stderr, which may follow warnings about file
+    /// ownership
+    fn assert_stderr_ends_with(output: &assert_cmd::assert::Assert, expected: &str) {
+        let stderr = String::from_utf8_lossy(&output.get_output().stderr);
+        let lines: Vec<_> = stderr.lines().collect();
+        let count = expected.lines().count();
+        let last_lines = lines[lines.len().saturating_sub(count)..].join("\n");
+        assert_eq!(last_lines, expected);
     }
 
     fn setup_mapper(temp_dir: &tempfile::TempDir, name: &str, toml_content: &str) {

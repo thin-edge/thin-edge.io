@@ -28,9 +28,12 @@ zeroize = { workspace = true }
 
 [dev-dependencies]
 anyhow = { workspace = true }
+assert_matches = { workspace = true }
+bytes = { workspace = true }
 mqtt_tests = { workspace = true }
 rstest = { workspace = true }
 serde_json = { workspace = true }
+tokio = { workspace = true, features = ["io-util", "macros", "net"] }
 
 [lints]
 workspace = true

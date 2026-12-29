@@ -13,6 +13,7 @@ use rumqttc::Event;
 use rumqttc::EventLoop;
 use rumqttc::Outgoing;
 use rumqttc::Packet;
+use rumqttc::Request;
 use rumqttc::SubscribeFilter;
 use std::collections::HashSet;
 use std::sync::atomic::AtomicUsize;
@@ -365,30 +366,36 @@ impl Connection {
                         error!(target: "MQTT", "Connection Error {err}");
                     } else {
                         info!(target: "MQTT", "Connection re-established");
+                        // Queue these requests on `event_loop.pending` rather than through
+                        // `mqtt_client`. The client's request queue is bounded, and only
+                        // `event_loop.poll()` in this loop takes requests out of it, so waiting
+                        // here for space in a queue that filled while the broker was down would
+                        // block forever. `poll()` sends `pending` before reading the queue.
                         if let Some(ref imsg_fn) = config.initial_message {
-                            // publish the initial message on connect
                             let message = imsg_fn.new_init_message();
-                            mqtt_client
-                                .publish(
-                                    message.topic.name.clone(),
-                                    message.qos,
-                                    message.retain,
-                                    message.payload_bytes().to_vec(),
-                                )
-                                .await?;
+                            let mut publish = rumqttc::Publish::new(
+                                message.topic.name.clone(),
+                                message.qos,
+                                message.payload_bytes(),
+                            );
+                            publish.retain = message.retain;
+                            event_loop.pending.push_back(Request::Publish(publish));
                         }
 
-                        if config.session_name.is_none() || !ack.session_present {
-                            // Workaround for  https://github.com/bytebeamio/rumqtt/issues/250
-                            // If session_name is not provided or if the broker session persistence
-                            // is not enabled or working, then re-subscribe
-
-                            let subscriptions = subscriptions.lock().unwrap().filters();
-                            // Need check here otherwise it will hang waiting for a SubAck, and none will come when there is no subscription.
-                            if subscriptions.is_empty() {
-                                break;
-                            }
-                            Connection::subscribe_to_topics(&mqtt_client, subscriptions).await?;
+                        // Re-subscribe even when the broker kept our session. The session
+                        // can lack a subscription: rumqttc drops a SUBSCRIBE that was not
+                        // acknowledged before the connection dropped, and a broker that
+                        // crashed restores the session from its last save. Re-subscribing
+                        // makes the broker resend the matching retained messages, as it does
+                        // on the first connection.
+                        let subscriptions = subscriptions.lock().unwrap().filters();
+                        // rumqttc rejects a SUBSCRIBE with no topics
+                        if !subscriptions.is_empty() {
+                            // Subscribe before sending the queued publishes, so that fewer
+                            // messages are missed
+                            event_loop.pending.push_front(Request::Subscribe(
+                                rumqttc::Subscribe::new_many(subscriptions),
+                            ));
                         }
                     }
                 }

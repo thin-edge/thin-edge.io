@@ -140,7 +140,8 @@ jobs:
           - armv7-unknown-linux-musleabihf
           - arm-unknown-linux-musleabihf
           - arm-unknown-linux-musleabi
-          - armv5te-unknown-linux-musleabi
+          # TODO: Add armv5te-unknown-linux-musleabi (build_with: clang) back once rquickjs compiles for it.
+          # rquickjs 0.15.0 uses AtomicU64, which this target doesn't have.
           - x86_64-unknown-linux-musl
           - i686-unknown-linux-musl
           - riscv64gc-unknown-linux-musl
@@ -168,10 +169,10 @@ jobs:
             host_os: ubuntu-24.04
             cargo_options: --no-run
 
-          - target: armv5te-unknown-linux-musleabi
-            build_with: clang
-            host_os: ubuntu-24.04
-            cargo_options: --no-run
+          # - target: armv5te-unknown-linux-musleabi
+          #   build_with: clang
+          #   host_os: ubuntu-24.04
+          #   cargo_options: --no-run
 
           - target: x86_64-unknown-linux-musl
             build_with: auto
@@ -189,14 +190,15 @@ jobs:
             host_os: ubuntu-24.04
             cargo_options: --no-run
 
+          # Note: The macOS targets are cross-compiled, as zig can link them on Linux
           - target: aarch64-apple-darwin
-            build_with: clang
-            host_os: macos-15
+            build_with: zig
+            host_os: ubuntu-24.04
             cargo_options: --no-run
 
           - target: x86_64-apple-darwin
-            build_with: clang
-            host_os: macos-15
+            build_with: zig
+            host_os: ubuntu-24.04
 
     steps:
       - if: ${{ contains(matrix.host_os, 'ubuntu') }}

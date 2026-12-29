@@ -1,0 +1,20 @@
+--- !tapi-tbd
+# Lists the CoreServices symbols used by thin-edge.io, so that macOS binaries can be
+# linked on Linux without the macOS SDK. If linking fails with
+# "undefined symbol: _FSEvent...", add the missing symbol here.
+tbd-version: 4
+targets: [ x86_64-macos, arm64-macos ]
+install-name: '/System/Library/Frameworks/CoreServices.framework/Versions/A/CoreServices'
+exports:
+  - targets: [ x86_64-macos, arm64-macos ]
+    symbols:
+      - _FSEventStreamCreate
+      - _FSEventStreamGetDeviceBeingWatched
+      - _FSEventStreamInvalidate
+      - _FSEventStreamRelease
+      - _FSEventStreamScheduleWithRunLoop
+      - _FSEventStreamStart
+      - _FSEventStreamStop
+      - _FSEventsGetCurrentEventId
+      - _FSEventsPurgeEventsForDeviceUpToEventId
+...

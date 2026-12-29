@@ -679,9 +679,26 @@ class ThinEdgeIO(DeviceLibrary):
         Returns:
             str: Command output
         """
-        return self.execute_command(
-            f"tedge connect {mapper}", stdout=True, stderr=False
-        )
+        # The cloud does not always answer in time when the tests run on a
+        # shared CI runner. Only these errors are tried again, so a connection
+        # that fails for another reason still fails the test at once
+        cloud_not_reached = ("Network timeout", "Timed-out waiting for device creation")
+        command = f"tedge connect {mapper}"
+        attempts = 3
+        for attempt in range(1, attempts):
+            try:
+                return self.execute_command(command, stdout=True, stderr=False)
+            except AssertionError as error:
+                if not any(reason in str(error) for reason in cloud_not_reached):
+                    raise
+                log.warning(
+                    "%s could not reach the cloud (attempt %d of %d)",
+                    command,
+                    attempt,
+                    attempts,
+                )
+                time.sleep(5)
+        return self.execute_command(command, stdout=True, stderr=False)
 
     @keyword("Disconnect Mapper")
     def tedge_disconnect(self, mapper: str = "c8y") -> str:

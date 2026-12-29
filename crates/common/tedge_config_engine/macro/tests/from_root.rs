@@ -9,11 +9,13 @@
 
 use std::path::Path;
 use tedge_config_engine::federated::FederatedConfig;
+use tedge_config_engine::ops::Action;
 use tedge_config_engine::ops::ConfigOps;
 use tedge_config_engine::ops::TypedConfigOps;
 use tedge_config_engine::ConfigError;
 use tedge_config_engine::EnvOverrides;
 use tedge_config_engine::RootRead;
+use tedge_config_engine::ValueOrigin;
 use tedge_test_utils::fs::TempTedgeDir;
 use tedge_utils::paths::TedgePaths;
 
@@ -347,6 +349,85 @@ mod reading_only_root_values_that_are_set {
         fed.mount("mappers.test.", explicit_mapper::source())
             .unwrap();
         fed
+    }
+}
+
+mod environment_overrides {
+    use super::*;
+
+    #[tokio::test]
+    async fn the_last_variable_applied_to_a_key_is_its_source() {
+        let dir = TempTedgeDir::new();
+        let env = EnvOverrides::from_pairs([
+            ("TEDGE_B_DEVICE_CERT_PATH".into(), "/b.pem".into()),
+            ("TEDGE_A_DEVICE_CERT_PATH".into(), "/a.pem".into()),
+        ]);
+        let mut root = root_in(&dir).await;
+        root.apply_env_with_prefix("TEDGE_A_", &env);
+        root.apply_env_with_prefix("TEDGE_B_", &env);
+
+        assert_eq!(
+            cert_path_source(&root),
+            ("/b.pem".into(), environment("TEDGE_B_DEVICE_CERT_PATH"))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_variable_with_an_invalid_key_or_empty_value_is_not_a_source() {
+        let dir = TempTedgeDir::new();
+        let env = EnvOverrides::from_pairs([
+            ("TEDGE_DEVICE_CERT_PATH".into(), "".into()),
+            ("TEDGE_DEVICE_UNKNOWN".into(), "x".into()),
+        ]);
+        let mut root = root_in(&dir).await;
+
+        let warnings = root.apply_env_with_prefix("TEDGE_", &env);
+
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert_eq!(
+            cert_path_source(&root),
+            ("/etc/tedge/cert.pem".into(), ValueOrigin::SchemaDefault)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_value_written_over_an_environment_override_comes_from_the_file() {
+        let dir = TempTedgeDir::new();
+        let env = EnvOverrides::from_pairs([("TEDGE_DEVICE_CERT_PATH".into(), "/env.pem".into())]);
+        let mut root = root_in(&dir).await;
+        root.apply_env_with_prefix("TEDGE_", &env);
+
+        root.mutate("device.cert_path", Action::Set("/file.pem".into()))
+            .await
+            .unwrap();
+
+        assert_eq!(
+            cert_path_source(&root),
+            (
+                "/file.pem".into(),
+                ValueOrigin::File {
+                    path: dir.path().join("tedge.toml")
+                }
+            )
+        );
+    }
+
+    fn environment(variable: &str) -> ValueOrigin {
+        ValueOrigin::Environment {
+            variable: variable.into(),
+        }
+    }
+
+    fn cert_path_source(root: &TypedConfigOps<root::RootConfigDto>) -> (String, ValueOrigin) {
+        let resolved = root.resolve("device.cert_path", None).unwrap().unwrap();
+        (resolved.value, resolved.origin)
+    }
+
+    async fn root_in(dir: &TempTedgeDir) -> TypedConfigOps<root::RootConfigDto> {
+        let file = TedgePaths::from_root_with_defaults(dir.path(), "", "")
+            .file("tedge.toml")
+            .unwrap();
+        TypedConfigOps::load(root::manager(), file).await
     }
 }
 

@@ -16,6 +16,12 @@ pub enum ConfigCmd {
         #[arg(add = ArgValueCandidates::new(FederatedReadableKey::completions))]
         key: FederatedReadableKey,
 
+        /// Also print where the value comes from, on stderr. Only supported for
+        /// `mappers.*` keys
+        #[cfg(feature = "mapper-config")]
+        #[clap(short, long)]
+        verbose: bool,
+
         /// The cloud profile you wish to use, if accessing a cloud configuration
         /// (i.e. `c8y.*`, `az.*` or `aws.*`). If you don't wish to use cloud profiles,
         /// or want to access the default profile, don't supply this.
@@ -174,7 +180,17 @@ fn reject_profile_for_mapper_key(
 impl BuildCommand for ConfigCmd {
     async fn build_command(self, _: &TEdgeConfig) -> Result<Box<dyn Command>, ConfigError> {
         match self {
-            ConfigCmd::Get { key, profile } => match key {
+            ConfigCmd::Get {
+                key,
+                #[cfg(feature = "mapper-config")]
+                verbose,
+                profile,
+            } => match key {
+                #[cfg(feature = "mapper-config")]
+                FederatedReadableKey::Core(key) if verbose => Err(anyhow::anyhow!(
+                    "--verbose is only supported for `mappers.*` keys, not '{key}'"
+                )
+                .into()),
                 FederatedReadableKey::Core(key) => Ok(GetConfigCommand {
                     key: try_with_profile!(key, profile),
                 }
@@ -182,7 +198,7 @@ impl BuildCommand for ConfigCmd {
                 #[cfg(feature = "mapper-config")]
                 FederatedReadableKey::Mapper(key) => {
                     reject_profile_for_mapper_key(&key, &profile)?;
-                    Ok(MapperGetConfigCommand { key }.into_boxed())
+                    Ok(MapperGetConfigCommand { key, verbose }.into_boxed())
                 }
             },
             ConfigCmd::Set {

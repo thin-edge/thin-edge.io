@@ -99,6 +99,9 @@ Writing to unique topics accumulates entries without triggering compaction
 Custom Setup
     ${DEVICE_SN}=    Setup
     Set Suite Variable    $DEVICE_SN
+    # Registrations published before the agent subscribes are lost (only the last one is retained),
+    # leaving too few redundant entries to trigger compaction
+    Service Health Status Should Be Up    tedge-agent
 
 Write Twin Fragment Many Times
     [Arguments]    ${fragment}    ${count}

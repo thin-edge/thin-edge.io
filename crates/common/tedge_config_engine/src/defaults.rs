@@ -2,6 +2,7 @@ use crate::reflect::config_get;
 use crate::reflect::config_set;
 use crate::reflect::config_unset;
 use crate::reflect::ConfigError;
+use camino::Utf8PathBuf;
 use facet::Facet;
 use std::borrow::Cow;
 
@@ -113,8 +114,17 @@ pub struct ResolvedValue {
 /// How a resolved value was produced
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ValueOrigin {
-    /// Set in the config file, or by an environment override
+    /// Set in the config, without saying whether by the file or the environment
+    ///
+    /// `TypedConfigOps` knows which, so it reports [Self::File] or
+    /// [Self::Environment] instead.
     Explicit,
+
+    /// Set in the config file at `path`
+    File { path: Utf8PathBuf },
+
+    /// Set by the environment variable `variable`, overriding the config file
+    Environment { variable: String },
 
     /// A fixed or computed default declared by the schema
     SchemaDefault,
@@ -215,6 +225,56 @@ pub fn validate_root_dependencies(
 /// Environment variables captured as data before being applied to a config DTO.
 pub struct EnvOverrides {
     vars: Vec<(String, String)>,
+}
+
+/// A key set or unset by an environment variable
+#[derive(Debug, PartialEq, Eq)]
+pub struct OverriddenKey {
+    pub key: String,
+    pub variable: String,
+}
+
+/// A key that keeps its earlier value because its environment variable has a
+/// value that is not valid for the key
+#[derive(Debug, PartialEq, Eq)]
+pub struct RejectedKey {
+    pub key: String,
+    pub variable: String,
+    pub value: String,
+    pub reason: String,
+}
+
+/// An environment variable that did not give a key its value
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EnvNote {
+    /// The empty variable unset the key, hiding any value the file has for the
+    /// key
+    Unset { variable: String },
+    /// The variable's value is not valid for the key, so the variable had no
+    /// effect
+    Rejected {
+        variable: String,
+        value: String,
+        reason: String,
+    },
+}
+
+/// The outcome of applying [EnvOverrides] to a config DTO
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct AppliedEnv {
+    /// Each key set or unset, with the variable that did so, in the order
+    /// applied
+    ///
+    /// A variable set to the empty string unsets its key.
+    pub overridden: Vec<OverriddenKey>,
+
+    /// Each key whose variable has a value that is not valid for that key,
+    /// also reported in `warnings`
+    pub rejected: Vec<RejectedKey>,
+
+    /// Variables that name an unknown key, or whose value is not valid for the
+    /// key they name
+    pub warnings: Vec<String>,
 }
 
 impl DefaultsRegistry {
@@ -366,7 +426,7 @@ impl EnvOverrides {
         dto: &mut T,
         prefix: &str,
         known_keys: &[String],
-    ) -> Vec<String> {
+    ) -> AppliedEnv {
         self.apply_with_prefix_excluding(dto, prefix, known_keys, &[])
     }
 
@@ -377,8 +437,8 @@ impl EnvOverrides {
         prefix: &str,
         known_keys: &[String],
         exclude_prefixes: &[&str],
-    ) -> Vec<String> {
-        let mut warnings = Vec::new();
+    ) -> AppliedEnv {
+        let mut applied = AppliedEnv::default();
 
         for (env_name, value) in &self.vars {
             let Some(raw_key) = env_name.strip_prefix(prefix) else {
@@ -392,16 +452,16 @@ impl EnvOverrides {
             let raw_key = raw_key.to_ascii_lowercase();
 
             let Some(resolved) = resolve_env_key(&raw_key, known_keys) else {
-                warnings.push(format!(
+                applied.warnings.push(format!(
                     "Unknown configuration field \"{raw_key}\" from environment variable {env_name}"
                 ));
                 continue;
             };
 
-            apply_env_value(dto, &resolved, value, env_name, &mut warnings);
+            apply_env_value(dto, resolved, value, env_name, &mut applied);
         }
 
-        warnings
+        applied
     }
 }
 
@@ -572,15 +632,32 @@ fn resolve_spec<T: for<'a> Facet<'a>>(
 
 fn apply_env_value<T: for<'a> Facet<'a>>(
     dto: &mut T,
-    key: &str,
+    key: String,
     value: &str,
     env_name: &str,
-    warnings: &mut Vec<String>,
+    applied: &mut AppliedEnv,
 ) {
-    if value.is_empty() {
-        let _ = config_unset(dto, key);
-    } else if let Err(e) = config_set(dto, key, value) {
-        warnings.push(format!("Failed to apply {env_name}={value}: {e}"));
+    let result = if value.is_empty() {
+        config_unset(dto, &key)
+    } else {
+        config_set(dto, &key, value)
+    };
+    match result {
+        Ok(()) => applied.overridden.push(OverriddenKey {
+            key,
+            variable: env_name.to_owned(),
+        }),
+        Err(e) => {
+            applied
+                .warnings
+                .push(format!("Failed to apply {env_name}={value}: {e}"));
+            applied.rejected.push(RejectedKey {
+                key,
+                variable: env_name.to_owned(),
+                value: value.to_owned(),
+                reason: e.to_string(),
+            });
+        }
     }
 }
 
