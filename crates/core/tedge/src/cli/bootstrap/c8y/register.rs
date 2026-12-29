@@ -166,7 +166,14 @@ impl BootstrapCommand {
         // which would otherwise prompt for it on stdin:
         // no prompting once the pipeline has started
         let device_id = match &self.device_id {
-            Some(device_id) => device_id.clone(),
+            Some(device_id) => {
+                // The request waits for an operator and may be interrupted:
+                // once the certificate is there, the id is read from it,
+                // but until then a re-run without --device-id needs this one
+                self.apply_instance_updates(&[KeyValue::new(key::DEVICE_ID, device_id)])
+                    .await?;
+                device_id.clone()
+            }
             None => self
                 .c8y_config(&config)?
                 .device
@@ -641,6 +648,20 @@ mod tests {
         assert!(command
             .certificate_auth_switch(&basic.config().await)
             .is_none());
+    }
+
+    #[tokio::test]
+    async fn an_interrupted_certificate_request_keeps_the_device_id() {
+        let fx = Fixture::new("[c8y]\nurl = \"example.cumulocity.com\"\n").await;
+        // the private key cannot be created, so the request fails before reaching the cloud
+        std::fs::create_dir_all(fx.config_dir.join("device-certs/tedge-private-key.pem")).unwrap();
+        let mut command = fx.command(Cloud::c8y(None));
+        command.register = RegistrationMethod::C8yCa;
+        command.device_id = Some("demo01".into());
+
+        assert!(command.register_builtin(fx.config().await).await.is_err());
+        let config = fx.config().await;
+        assert_eq!(config.device_id(None::<&Cloud>).unwrap(), "demo01");
     }
 
     #[tokio::test]
