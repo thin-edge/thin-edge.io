@@ -131,6 +131,11 @@ The CLI will be used to configure the %%te%% installation on the device in the n
 
 ## Step 2 Configure and Connect to Cumulocity
 
+:::tip
+The experimental `tedge bootstrap` command guides you through all of this step with a single command.
+See the [guided setup](./connect-c8y.md#guided-setup).
+:::
+
 To connect the device to the Cumulocity it needs to be configured.
 
 This URL is needed to allow the upload of the certificate to the specific tenant and the registration of the device. It can be configured via:

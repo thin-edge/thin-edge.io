@@ -13,6 +13,7 @@ Usage: tedge [OPTIONS] <COMMAND>
 
 Commands:
   init             Initialize Thin Edge
+  bootstrap        Bootstrap the device and onboard it to a cloud (experimental)
   cert             Create and manage device certificate
   config           Configure Thin Edge
   connect          Connect to cloud provider
