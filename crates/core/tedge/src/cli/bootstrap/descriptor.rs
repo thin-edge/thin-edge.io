@@ -18,10 +18,13 @@
 use super::c8y;
 use super::hooks::read_dir_if_present;
 use super::resolve::HOOK_METHOD;
+use crate::cli::common::is_builtin_cloud;
+use anyhow::anyhow;
 use anyhow::bail;
 use anyhow::Context;
 use camino::Utf8PathBuf;
 use std::collections::BTreeMap;
+use tedge_config::tedge_toml::WritableKey;
 
 #[derive(Debug, Clone, serde::Deserialize)]
 pub struct CloudDescriptor {
@@ -268,7 +271,8 @@ impl CloudDescriptor {
         }
     }
 
-    /// Reject declarations that would be silently ignored
+    /// Rejects declarations that would be silently ignored,
+    /// or that would only fail once the configuration is applied
     pub fn validate(&self) -> anyhow::Result<()> {
         if let Some(url) = &self.url {
             if !url.prompt && url.default.is_none() {
@@ -295,6 +299,42 @@ impl CloudDescriptor {
                 }
             }
         }
+        self.validate_config_keys()
+    }
+
+    /// Checks the declared keys that end up in the tedge config.
+    ///
+    /// The keys of a custom mapper are not checked:
+    /// they go to its `mapper.toml`, whose schema belongs to the mapper
+    fn validate_config_keys(&self) -> anyhow::Result<()> {
+        for setting in self.settings.iter().filter(|setting| setting.global) {
+            check_config_key(&setting.key)
+                .with_context(|| format!("[[settings]] {:?} is declared global", setting.key))?;
+        }
+        if !is_builtin_cloud(&self.cloud) {
+            return Ok(());
+        }
+        let check = |key: &str| check_config_key(&format!("{}.{key}", self.cloud));
+        for setting in &self.settings {
+            if !setting.global {
+                check(&setting.key).with_context(|| format!("[[settings]] {:?}", setting.key))?;
+            }
+            let implied = setting.choices.iter().filter_map(|c| c.implied_config());
+            for key in implied.flat_map(BTreeMap::keys) {
+                check(key).with_context(|| {
+                    format!(
+                        "[[settings]] {:?} has a choice setting {key:?}",
+                        setting.key
+                    )
+                })?;
+            }
+        }
+        for method in &self.register {
+            for key in method.set_config.keys() {
+                check(key)
+                    .with_context(|| format!("[[register]] {:?} sets {key:?}", method.name))?;
+            }
+        }
         Ok(())
     }
 
@@ -308,6 +348,12 @@ impl CloudDescriptor {
             .find(|method| method.default)
             .or_else(|| self.register.first())
     }
+}
+
+fn check_config_key(key: &str) -> anyhow::Result<()> {
+    key.parse::<WritableKey>()
+        .map(|_| ())
+        .map_err(|err| anyhow!("Not a valid tedge config key: {err}"))
 }
 
 /// The descriptors of the built-in clouds,
@@ -617,6 +663,7 @@ pub fn default_input_envs(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use test_case::test_case;
 
     #[tokio::test]
     async fn overrides_restating_builtin_methods_keep_the_compiled_in_inputs() {
@@ -854,6 +901,80 @@ prompt = false"#,
         .unwrap();
         pinned.validate().unwrap();
         assert_eq!(pinned.settings[0].pinned_value(), Some("8883"));
+    }
+
+    #[test_case(
+        r#"cloud = "c8y"
+[[settings]]
+key = "mqtt_service.enable""#,
+        "c8y.mqtt_service.enable";
+        "setting"
+    )]
+    #[test_case(
+        r#"cloud = "c8y"
+[[settings]]
+key = "mqtt_service.enabled"
+[[settings.choices]]
+value = "true"
+set = { "mqtt_service.topic" = "demo/topic" }"#,
+        "c8y.mqtt_service.topic";
+        "value implied by a choice"
+    )]
+    #[test_case(
+        r#"cloud = "c8y"
+[[register]]
+name = "vendor-pki"
+set = { auth = "certificate" }"#,
+        "c8y.auth";
+        "value implied by a method"
+    )]
+    #[test_case(
+        r#"cloud = "acme"
+[[settings]]
+key = "proxy.host"
+global = true"#,
+        "proxy.host";
+        "global setting of a custom cloud"
+    )]
+    fn unknown_tedge_config_keys_are_rejected(descriptor: &str, unknown_key: &str) {
+        let descriptor: CloudDescriptor = toml::from_str(descriptor).unwrap();
+        let err = format!("{:#}", descriptor.validate().unwrap_err());
+        assert!(err.contains("Not a valid tedge config key"), "{err}");
+        assert!(err.contains(unknown_key), "{err}");
+    }
+
+    #[test]
+    fn custom_mapper_keys_are_free_form() {
+        let descriptor: CloudDescriptor = toml::from_str(
+            r#"cloud = "acme"
+[[register]]
+name = "token"
+set = { anything = "goes" }
+[[settings]]
+key = "not.a.tedge.key""#,
+        )
+        .unwrap();
+        descriptor.validate().unwrap();
+    }
+
+    #[test]
+    fn builtin_descriptors_are_valid() {
+        for descriptor in builtin_descriptors() {
+            descriptor.validate().unwrap();
+        }
+    }
+
+    #[test]
+    fn fields_added_by_a_later_version_are_ignored() {
+        let descriptor: CloudDescriptor = toml::from_str(
+            r#"cloud = "acme"
+added_later = true
+[[settings]]
+key = "transport.port"
+added_later = "x""#,
+        )
+        .unwrap();
+        assert_eq!(descriptor.settings[0].key, "transport.port");
     }
 
     #[test]
